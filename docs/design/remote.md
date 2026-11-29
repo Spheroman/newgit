@@ -522,6 +522,24 @@ out too, so it never names a rev the remote does not have, and the first
 checkpoint after the definition lands brings it. The local record keeps
 it, so `undo` on this machine still restores it.
 
+Round trips nothing orders go at once (`crate::concurrent`, six at a
+time). Every Git fetch or push is a fresh connection to the remote, about
+five round trips before the remote does any work, so one after another
+they were most of a push over the internet. A sync asks for every fork it
+needs at once, then every write password in one `credentials` request,
+forks' and trackers' outside Git together, then pushes all of them at once;
+the checkpoint record goes up last, only after every push landed. Fetching
+each tracker's branches for a list (a merge's base, `main` for composing)
+goes the same way, with one rule that keeps it safe: each fetch writes its
+refs under `refs/newgit/fetching/<process>/`, never another fetch's, and
+when all have come one `update-ref --stdin` moves them where they belong.
+A fetch that fails moves nothing, and its error is the one that fetch alone
+gives. `spawn --from-checkpoint` asks every tracker's read password in one
+request and fetches the trackers in Git, and the trackers outside Git, all
+at once. What still waits on something stays in order: a fork before its
+push, every push before the record, and snapshot fetches, which rewrite the
+repo's `shallow` file, one at a time under their lock.
+
 Export targets with `branches = true` ride the same push: the instance's
 branch is exported to each target that ships a tracker its work touched,
 and to no other (a target it changed nothing of would get a branch of its

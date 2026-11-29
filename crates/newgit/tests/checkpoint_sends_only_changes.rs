@@ -43,8 +43,14 @@ fn a_checkpoint_sends_only_the_trackers_that_changed() {
 
     let before = fixture.remote.requests().len();
     fixture.ok(&workspace, &["checkpoint"]);
+    // Root's fork and runtime-env's write passwords in one request; besides
+    // it, at most the read of root's `main`, to tell what the instance
+    // shares with it.
     let first = since(&fixture, before, "/credentials");
-    assert!(first >= 2, "root's fork and runtime-env at least: {first}");
+    assert!(
+        (1..=2).contains(&first),
+        "root's fork and runtime-env, both in one request: {first}"
+    );
     assert_eq!(
         since(&fixture, before, "/fork"),
         1,
@@ -73,8 +79,8 @@ fn a_checkpoint_sends_only_the_trackers_that_changed() {
     fixture.ok(&workspace, &["checkpoint"]);
     assert_eq!(
         since(&fixture, before, "/credentials"),
-        2,
-        "root's fork and runtime-env"
+        1,
+        "root's fork and runtime-env, in one request"
     );
     let repo = fixture.remote.repo("jack.store.t.runtime-env.jack");
     let instance = git(

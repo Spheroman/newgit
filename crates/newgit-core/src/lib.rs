@@ -2,6 +2,7 @@ pub mod branch;
 pub mod checkpoint;
 pub mod cleanup;
 pub mod compose;
+pub mod concurrent;
 pub mod config;
 pub mod crypt;
 pub mod definition_check;
