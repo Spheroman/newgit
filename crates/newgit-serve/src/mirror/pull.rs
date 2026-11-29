@@ -38,7 +38,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use camino::Utf8Path;
-use newgit_core::compose::{self, ComposeOptions, SplitError, SplitOptions};
+use newgit_core::compose::{self, SplitError, SplitOptions};
 use newgit_core::export_target::ExportTarget;
 use newgit_core::objects::{GITLINK_MODE, Objects};
 use newgit_core::tracker::TrackerDefinition;
@@ -53,6 +53,7 @@ use crate::names::{RepoRef, lineage, parse_project_key};
 use crate::server_merge::Made;
 
 use super::store::{self, Lookup, Pull};
+use super::views::{Reader, Views};
 use super::{Workbench, core, git_ok, is_ancestor, mirror_git, now};
 
 /// How often the thread looks at the queue when nothing wakes it.
@@ -414,7 +415,7 @@ fn step(app: &App, pull: &Pull) -> ApiResult<Step> {
         token: token.as_deref(),
     };
     if let Some(tag) = &pull.tag {
-        return tag_pull(app, pull, &caller, &bench, &target, &fetch, tag);
+        return tag_pull(app, pull, &caller, &project, &bench, &target, &fetch, tag);
     }
     Landing {
         app,
@@ -487,10 +488,12 @@ impl Fetch<'_> {
 /// (`api::make_tag`): never moved, and found made when it is our own export
 /// of a tag coming back as an event. An annotated tag keeps its tagger and
 /// its message.
+#[allow(clippy::too_many_arguments)]
 fn tag_pull(
     app: &App,
     pull: &Pull,
     caller: &Caller,
+    project: &ProjectContext<'_>,
     bench: &Workbench,
     target: &ExportTarget,
     fetch: &Fetch<'_>,
@@ -523,7 +526,8 @@ fn tag_pull(
         .get("root")
         .cloned()
         .ok_or_else(|| HttpError::new(409, "`main` names no root commit"))?;
-    let exported = view_of(bench, target, &pin, "refs/mirrors/view/target")?;
+    let mut views = Views::open(bench, project, "root", Reader::Target(target), false)?;
+    let exported = view_of(&mut views, &pin, "refs/mirrors/view/target")?;
 
     let fetched = fetch.run(
         "refs/mirrors/view/target",
@@ -562,10 +566,7 @@ fn tag_pull(
     };
 
     let root = if is_ancestor(dir, &commit, &exported) {
-        compose::read_root(dir, &commit)
-            .map_err(core)?
-            .filter(|(tracker, _)| tracker == "root")
-            .map(|(_, root)| root)
+        views.root_of(&commit)?
     } else {
         None
     };
@@ -599,7 +600,7 @@ fn tag_pull(
         && existing["annotation"] == annotation
         && let Some(at) = existing["list"]["root"].as_str()
         && at != root
-        && view_of(bench, target, at, "refs/mirrors/view/tagged")? == commit
+        && view_of(&mut views, at, "refs/mirrors/view/tagged")? == commit
     {
         return Ok(Step::Nothing {
             settled: false,
@@ -624,29 +625,15 @@ fn tag_pull(
     }
 }
 
-/// Root commit `root` as `target` (rooted at root) sees it: its view
-/// commit, set at `reference`.
-fn view_of(
-    bench: &Workbench,
-    target: &ExportTarget,
-    root: &str,
-    reference: &str,
-) -> ApiResult<String> {
-    let ships = |name: &str| bench.ships(target, name);
-    compose::compose(
-        bench.dir(),
-        "root",
-        &[(reference.to_owned(), root.to_owned())],
-        &ComposeOptions {
-            readable: &ships,
-            admit: None,
-        },
-    )
-    .map_err(core)?
-    .into_iter()
-    .next()
-    .and_then(|view| view.tip)
-    .ok_or_else(|| HttpError::new(409, "`root` composes to nothing"))
+/// Root commit `root` as `views`' reader sees it: its view commit, set at
+/// `reference`.
+fn view_of(views: &mut Views<'_>, root: &str, reference: &str) -> ApiResult<String> {
+    views
+        .of(&[(reference.to_owned(), root.to_owned())])?
+        .into_iter()
+        .next()
+        .flatten()
+        .ok_or_else(|| HttpError::new(409, "`root` composes to nothing"))
 }
 
 fn bench_project(pull: &Pull) -> ApiResult<crate::names::ProjectId> {
@@ -689,30 +676,30 @@ impl Landing<'_> {
         let withheld = self.bench.withheld(self.target);
         let holders = self.holders(&withheld)?;
 
-        // `main` as the target sees it, and each holder's work the same way,
-        // in one composition: composing is deterministic, so a commit that
-        // came from here is in it under the very id it has there.
-        let ships = |name: &str| self.bench.ships(self.target, name);
-        let mut tips = vec![("refs/mirrors/view/target".to_owned(), pin.clone())];
+        // `main` as the target sees it (kept between pulls, `views`), and
+        // each holder's work the same way, onto it: composing is
+        // deterministic, so a commit that came from here is in it under the
+        // very id it has there.
+        let mut views = Views::open(
+            self.bench,
+            self.project,
+            &self.at,
+            Reader::Target(self.target),
+            false,
+        )?;
+        let exported = views
+            .of(&[("refs/mirrors/view/target".to_owned(), pin.clone())])?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(|| HttpError::new(409, format!("`{}` composes to nothing", self.at)))?;
+        let mut tips = Vec::new();
         for (at, holder) in holders.iter().enumerate() {
             for (n, head) in holder.heads.iter().enumerate() {
                 tips.push((format!("refs/mirrors/view/held/{at}/{n}"), head.clone()));
             }
         }
-        let views = compose::compose(
-            dir,
-            &self.at,
-            &tips,
-            &ComposeOptions {
-                readable: &ships,
-                admit: None,
-            },
-        )
-        .map_err(core)?;
-        let exported = views
-            .first()
-            .and_then(|view| view.tip.clone())
-            .ok_or_else(|| HttpError::new(409, format!("`{}` composes to nothing", self.at)))?;
+        let held = views.beside(&tips, &pin)?;
 
         // Only now the mirror, offered only the view's commits as ours.
         self.fetch.ok(
@@ -768,12 +755,12 @@ impl Landing<'_> {
 
         // Whose work each commit is, by what it is.
         let mut theirs: HashMap<String, (String, String)> = HashMap::new();
-        let mut at = 1;
+        let mut at = 0;
         for holder in &holders {
             for _ in &holder.heads {
-                if let Some(view) = views.get(at).and_then(|view| view.tip.clone()) {
+                if let Some(view) = held.get(at).cloned().flatten() {
                     for commit in lines(&git_ok(dir, &["rev-list", &view, "--not", &exported])?) {
-                        if let Some((_, own)) = compose::read_root(dir, &commit).map_err(core)? {
+                        if let Some(own) = views.root_of(&commit)? {
                             theirs.insert(commit, (holder.instance.clone(), own));
                         }
                     }
@@ -846,7 +833,7 @@ impl Landing<'_> {
                 &exported,
             ],
         )?;
-        match self.land(&walk, &withheld, &pin) {
+        match self.land(&walk, &withheld, &pin, &mut views) {
             Ok(Step::Landed { walk, .. }) => Ok(Step::Landed {
                 settled: beyond.is_empty(),
                 walk,
@@ -1086,6 +1073,7 @@ impl Landing<'_> {
         walk: &[String],
         withheld: &[TrackerDefinition],
         pin: &str,
+        views: &mut Views<'_>,
     ) -> Result<Step, LandError> {
         let dir = self.dir;
         let commit = &self.pull.commit;
@@ -1098,7 +1086,7 @@ impl Landing<'_> {
                 if inside.contains(&parent) {
                     continue;
                 }
-                if let Some((_, own)) = compose::read_root(dir, &parent).map_err(core)? {
+                if let Some(own) = views.root_of(&parent)? {
                     roots.insert(own);
                 }
             }
@@ -1109,22 +1097,26 @@ impl Landing<'_> {
             .enumerate()
             .map(|(n, own)| (format!("refs/mirrors/view/full/{n}"), own.clone()))
             .collect();
-        let everything = |_: &str| true;
-        let full = compose::compose(
-            dir,
+        let mut everything = Views::open(
+            self.bench,
+            self.project,
             &self.at,
-            &tips,
-            &ComposeOptions {
-                readable: &everything,
-                admit: None,
-            },
-        )
-        .map_err(core)?;
+            Reader::Everything,
+            false,
+        )?;
+        let full = everything.of(&tips)?;
         let full_of: HashMap<String, String> = roots
             .iter()
             .zip(&full)
-            .filter_map(|(own, view)| Some((own.clone(), view.tip.clone()?)))
+            .filter_map(|(own, view)| Some((own.clone(), view.clone()?)))
             .collect();
+        // What a split here reads of them: composed elsewhere and kept,
+        // they have no note here yet.
+        let noted: Vec<(String, String)> = full_of
+            .iter()
+            .map(|(own, view)| (view.clone(), own.clone()))
+            .collect();
+        everything.note(&noted)?;
         let main_view = full_of
             .get(pin)
             .cloned()
@@ -1133,7 +1125,10 @@ impl Landing<'_> {
             if inside.contains(&id.to_owned()) {
                 return Ok(None);
             }
-            Ok(compose::read_root(dir, id)?.and_then(|(_, own)| full_of.get(&own).cloned()))
+            let own = views
+                .root_of(id)
+                .map_err(|error| newgit_core::error::NewgitError::Unsupported(error.message))?;
+            Ok(own.and_then(|own| full_of.get(&own).cloned()))
         };
         let mapped = compose::bring_in(dir, &self.target.name, walk, withheld, &mut known)
             .map_err(refusal_or)?;

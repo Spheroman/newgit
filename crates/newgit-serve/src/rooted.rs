@@ -88,8 +88,8 @@ pub fn state_ref(tracker: &str) -> String {
     format!("refs/newgit/rooted/{tracker}")
 }
 
-const BLOB_MODE: &[u8] = b"100644";
-const NOBODY: &[u8] = b"newgit <newgit@localhost> 946684800 +0000";
+pub(crate) const BLOB_MODE: &[u8] = b"100644";
+pub(crate) const NOBODY: &[u8] = b"newgit <newgit@localhost> 946684800 +0000";
 
 /// How many commits are composed before what they composed to is recorded:
 /// a backfill stopped part way resumes from the last chunk.
@@ -568,13 +568,13 @@ fn served_parts(served: &str) -> Vec<(String, String, String, String)> {
 }
 
 /// A commit id's path in a fanned-out tree: `ab/cd/<rest>`.
-fn fanout(id: &str) -> String {
+pub(crate) fn fanout(id: &str) -> String {
     format!("{}/{}/{}", &id[..2], &id[2..4], &id[4..])
 }
 
 /// `tree` (or nothing) with each of `adds` (a commit id → a blob) put at its
 /// fanned-out path, every touched subtree written once.
-fn insert_fanout(
+pub(crate) fn insert_fanout(
     objects: &mut Objects,
     tree: Option<&str>,
     adds: &BTreeMap<String, String>,
@@ -639,7 +639,7 @@ fn insert_fanout(
     Ok(Some(objects.make_tree(top)))
 }
 
-fn encode(found: &Composition) -> Vec<u8> {
+pub(crate) fn encode(found: &Composition) -> Vec<u8> {
     let mut text = format!("view {}\nexpanded", found.view);
     for child in &found.expanded {
         text.push(' ');
@@ -652,7 +652,7 @@ fn encode(found: &Composition) -> Vec<u8> {
     text.into_bytes()
 }
 
-fn decode(body: &[u8]) -> Option<Composition> {
+pub(crate) fn decode(body: &[u8]) -> Option<Composition> {
     let text = std::str::from_utf8(body).ok()?;
     let mut found = Composition {
         view: String::new(),
@@ -1181,7 +1181,7 @@ fn replace_at(served: &str, at: &At) -> String {
 /// tracker in `set` that `commits` (the rooted tracker's) pin, and what
 /// those pin in turn, that `dir` does not hold: their content is public, so
 /// any store may hold it.
-fn bring_public(
+pub(crate) fn bring_public(
     dir: &Utf8Path,
     public: &Utf8Path,
     root: &str,

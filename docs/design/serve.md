@@ -700,9 +700,10 @@ Resolved loudly; each is reversible.
       pull request merged and then tagged is on `main` when its tag is
       looked for. A rooted target's tags name its tracker's commits, not
       the project's, and are ignored; so is a tag deleted there, since tags
-      never move. The pull lands nothing. It fetches the tag, composes
-      `main` as the target sees it, and reads which root commit the tagged
-      commit is the view of (the note the composition writes); an annotated
+      never move. The pull lands nothing. It fetches the tag, takes `main`
+      as the target sees it, and reads which root commit the tagged commit
+      is the view of (what the kept view's `back` says, or the note a
+      composition writes); an annotated
       tag keeps its tagger and message, without a signature. The tag is
       then made by the function a tag pushed from a project root is made by
       (`api::make_tag`), as whoever pushed it. So it ends `tagged`; or
@@ -719,8 +720,9 @@ Resolved loudly; each is reversible.
       at a later one of them, with the same annotation (made in the project
       root, then exported) is found there and ends `nothing`: its root
       commit, composed as the target sees it, is the tagged commit.
-    - **A pull lands as a merge.** The pull thread composes `main` as the
-      target sees it in a scratch repository, fetches the mirror into it
+    - **A pull lands as a merge.** The pull thread takes `main` as the
+      target sees it (its kept view, *What a pull or an export costs*) into
+      a scratch repository, fetches the mirror into it
       (offering only that view), and walks what the mirror has beyond it (nothing: our own export, ends
       `nothing`). The commits are brought in with the withheld trackers'
       files put back from their parents (`compose::bring_in`, #401's rule
@@ -791,13 +793,18 @@ Resolved loudly; each is reversible.
       client's `newgit export` makes) and pushes it, never forced. Where
       the target withholds nothing and ships exactly what the declaring
       tracker's stored rooted history is composed from, that history's tip
-      is pushed (`rooted::as_of`); otherwise the view is composed per
-      export, O(history) (*Known limits*). Before every push, every commit
+      is pushed (`rooted::as_of`); otherwise the target's view is kept
+      between exports, as a pull's are (*What a pull or an export costs*,
+      below). Before every push, every commit
       it adds is checked to hold nothing at the mount of a withheld tracker
       while that tracker is pinned there, and nothing a tracker outside
       Git owns (for a rooted target too, each path judged where the
       project's view has it, under the tracker's mount; a pull from one is
-      checked the same way); failing that, nothing is pushed. A mirror with commits
+      checked the same way); failing that, nothing is pushed. Before the
+      fetch that finds where the mirror is, the view's tip is set at a ref
+      in the scratch repository, so Git's check of what the fetch brought
+      stops at the view rather than walking a history composed elsewhere
+      (t3code's: 0.8 s of `rev-list --objects` a fetch). A mirror with commits
       `main` lacks is left as it is: the export waits for the pull, or
       says how to bring them in. Failures retry with backoff; `/state`
       says per target `up to date`, `behind` (landings since), or
@@ -805,6 +812,44 @@ Resolved loudly; each is reversible.
       A pull's commits were split with their originals in their trailers,
       so they compose back to themselves: a pull then an export is a
       fast-forward on GitHub.
+    - **What a pull or an export costs: what is new since the last**
+      (`crates/newgit-serve/src/mirror/views.rs`). A pull needs `main` as
+      the target sees it and as a reader of everything does, an export of
+      a target that withholds something the view it pushes, and composing
+      each afresh is O(history): t3code's 13k commits took three seconds a
+      view, twice a pull, for a one-line change. So what each root commit
+      composes to, for one readable set and one rule, is kept between runs
+      the way a stored rooted history keeps it (decision 10), in the store
+      of the tracker the view is rooted at, under
+      `refs/newgit/views/<tracker>/<rule>/<set key>` (outside every
+      namespace, served to nobody): a state commit whose tree maps each
+      root commit to its composition (`map/`), each view commit to the
+      root commit that made it (`back/`, what composing's note says), and
+      names the root commits whose whole history is in the map (`tips`,
+      where the next walk stops); its parents are the views last asked
+      for, so a collection keeps what `main` reaches. A run composes only
+      the root commits it has not (`compose::extend`, the same code and so
+      the same ids), notes in the scratch repository the views a split
+      there will read (`compose::note_views`), and swaps the state ref in
+      (compare-and-swap: the pull and export threads may race, and the
+      loser's composition serves its own run, unkept). The rule is each
+      caller's: an export expands a pin only when it is in its tracker's
+      own history (`checked`), a pull trusts every pin (`trusted`), and
+      they are kept apart because `main` can pin a commit its tracker's
+      branches do not hold. An instance's fork, checked for withheld work,
+      is composed in the scratch repository onto the kept view of `main`,
+      never kept. Kept only when every tracker the set reads is in that
+      store or `public` (rooted's rule: the store then holds nothing its
+      readers may not already read), and `public` trackers' pins are
+      copied in first; a set that reads anything else, a linked tracker or
+      a private store, is composed per run as before (*Known limits*). The
+      first run after this composes the whole history once (t3code: 9 s);
+      after that a one-line change on t3code's mirror lands in about
+      1.7 s from delivery, of which the views are about 0.1 s and
+      `merge::begin` and `merge::finish` about 0.6 s
+      (`serve_mirror_kept_views.rs` holds the second pull and its exports
+      to walks that stop where the last did). `NEWGIT_SERVE_KEPT_VIEWS=off`
+      composes every view per run, as before.
     - **Not yet: a mirror force-pushed to purge a secret (#442).** The
       client refuses any push that would put back what a rewrite of the
       target removed (*Following a force-push* in
@@ -931,13 +976,16 @@ Resolved loudly; each is reversible.
   landing, flat, because it memoized by subtree and redid only the paths
   that changed; reusing the previous commit's subtrees for the children a
   landing did not touch is the fix, recorded on #440 with these numbers.
-- **A pull composes `main` as its target sees it, whole, and an export
-  that cannot use a stored history does too.** O(history × trackers) per
-  pull and per export of a target that withholds something (newgit's own
-  `github` target withholds `t3code`). In the background, outside every
-  hold, but a long history makes mirrors slow to follow. Keeping each
-  target's composition between runs (as decision 10 does for readable
-  sets) is the fix, with #440.
+- **A pull or export whose view reads a tracker outside the view's own
+  store is composed whole, per run.** Views are kept between runs only
+  when every tracker they read is in the store of the tracker they are
+  rooted at or in `public` (decision 11, *What a pull or an export
+  costs*). A target shipping a tracker kept in another store, a linked
+  tracker, or a pull's full view of a project with a per-user tracker in
+  Git, is composed whole each time, O(history × trackers), as every pull
+  was before. Keeping those needs somewhere no store's readers can reach
+  (a per-project repository that is never served) and its own place in
+  garbage collection.
 - **Who pushed to a mirror is the event's `pusher.name`, which is open.**
   A pull lands as that login, and a tag is made as it, by the rules a
   member with that login merges by, as the Worker does. GitHub's docs

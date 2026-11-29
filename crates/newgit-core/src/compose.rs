@@ -1195,6 +1195,18 @@ pub fn read_root(repo: &Utf8Path, view: &str) -> Result<Option<(String, String)>
         .map(|(tracker, commit)| (tracker.to_owned(), commit.to_owned())))
 }
 
+/// Note each of `views`, `(view commit, root commit)`, with the root commit
+/// of tracker `root` it stands for, as [`compose`] notes what it makes: for
+/// view commits composed earlier and kept (by [`extend`], which writes no
+/// notes), so that [`read_root`] and [`split`] in `repo` know them.
+pub fn note_views(repo: &Utf8Path, root: &str, views: &[(String, String)]) -> Result<()> {
+    let notes: Vec<(String, String)> = views
+        .iter()
+        .map(|(view, commit)| (view.clone(), format!("{root} {commit}\n")))
+        .collect();
+    write_notes(repo, NOTES_REF, "compose", &notes)
+}
+
 // ── Split ────────────────────────────────────────────────────────────────
 
 /// Every definition in view tree `tree` of a project rooted at `root`: what

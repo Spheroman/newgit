@@ -19,6 +19,7 @@
 pub mod export;
 pub mod pull;
 pub mod store;
+pub mod views;
 pub mod webhook;
 
 use std::collections::BTreeMap;

@@ -24,10 +24,10 @@
 //! outside Git owns. Anything that fails that check is not pushed (fail
 //! closed), and the export says so.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use newgit_core::compose::{self, ComposeOptions};
+use newgit_core::compose;
 use newgit_core::export_target::ExportTarget;
 use newgit_core::objects::Objects;
 use serde_json::json;
@@ -40,6 +40,7 @@ use crate::names::{parse_project_key, within};
 use crate::repos::Store;
 
 use super::store;
+use super::views::{Reader, Views};
 use super::{Workbench, core, git_ok, is_ancestor, mirror_git, mirror_git_ok, now};
 
 /// How often failing exports are looked at when no landing wakes the thread.
@@ -208,9 +209,27 @@ impl Export<'_> {
         let Some(pin) = self.bench.list.get(at).cloned() else {
             return Err(HttpError::new(409, format!("`{at}` is not on `main`")));
         };
+        let mut views = None;
         let tip = match self.stored(at)? {
-            Some(tip) => tip,
-            None => self.composed(at, &pin)?,
+            Some(tip) => {
+                // Named here, so the fetch below checks what it brings only
+                // as far as the view (the scratch repository's refs), never
+                // the whole of a history composed elsewhere.
+                git_ok(dir, &["update-ref", "refs/export/view", &tip])?;
+                tip
+            }
+            None => {
+                let mut composed = Views::open(
+                    self.bench,
+                    self.project,
+                    at,
+                    Reader::Target(self.target),
+                    true,
+                )?;
+                let tip = self.composed(&mut composed, at, &pin)?;
+                views = Some(composed);
+                tip
+            }
         };
         // Only ever GitHub over HTTPS, made from the repository's name: a
         // definition's `url` as written is never handed to Git here.
@@ -277,7 +296,7 @@ impl Export<'_> {
                 return Err(HttpError::new(409, why));
             }
         }
-        self.check(&tip, theirs.as_deref())?;
+        self.check(&tip, theirs.as_deref(), views.as_mut())?;
         mirror_git_ok(
             dir,
             git,
@@ -341,42 +360,16 @@ impl Export<'_> {
             .map(|(_, tip)| tip.clone()))
     }
 
-    /// The target's view of `pin`, composed here: only the trackers it
-    /// ships, each pin expanded only when its commit is in that tracker's
-    /// own history.
-    fn composed(&self, at: &str, pin: &str) -> ApiResult<String> {
-        let dir = self.bench.dir();
-        let mut histories: BTreeMap<String, HashSet<String>> = BTreeMap::new();
-        for name in self.bench.list.keys() {
-            if !self.target.ships(name) {
-                continue;
-            }
-            let listed = git_ok(
-                dir,
-                &["rev-list", &format!("--glob=refs/trackers/{name}/heads/*")],
-            )?;
-            histories.insert(name.clone(), listed.lines().map(str::to_owned).collect());
-        }
-        let ships = |name: &str| self.bench.ships(self.target, name);
-        let admit = |name: &str, commit: &str| {
-            histories
-                .get(name)
-                .is_some_and(|history| history.contains(commit))
-        };
-        let views = compose::compose(
-            dir,
-            at,
-            &[("refs/export/view".to_owned(), pin.to_owned())],
-            &ComposeOptions {
-                readable: &ships,
-                admit: Some(&admit),
-            },
-        )
-        .map_err(core)?;
+    /// The target's view of `pin`: only the trackers it ships, each pin
+    /// expanded only when its commit is in that tracker's own history. Kept
+    /// between exports where it may be (`views`), so only what is new since
+    /// the last is composed; otherwise composed here, whole.
+    fn composed(&self, views: &mut Views<'_>, at: &str, pin: &str) -> ApiResult<String> {
         views
+            .of(&[("refs/export/view".to_owned(), pin.to_owned())])?
             .into_iter()
             .next()
-            .and_then(|view| view.tip)
+            .flatten()
             .ok_or_else(|| {
                 HttpError::new(
                     409,
@@ -387,8 +380,14 @@ impl Export<'_> {
 
     /// Fail closed: every commit the push would add holds nothing at the
     /// mount of a tracker the target withholds, and nothing a tracker
-    /// outside Git owns.
-    fn check(&self, tip: &str, theirs: Option<&str>) -> ApiResult<()> {
+    /// outside Git owns. `views`: what the view was composed with, which
+    /// says which root commit each of its commits stands for.
+    fn check(
+        &self,
+        tip: &str,
+        theirs: Option<&str>,
+        mut views: Option<&mut Views<'_>>,
+    ) -> ApiResult<()> {
         let dir = self.bench.dir();
         let mut range = vec![tip.to_owned()];
         if let Some(theirs) = theirs {
@@ -436,7 +435,10 @@ impl Export<'_> {
                     // Something is at its mount: content of the tracker
                     // only while the commit's own pins it there (before it
                     // was carved, the path was its parent's, and ships).
-                    let stands_for = compose::read_root(dir, commit).map_err(core)?;
+                    let stands_for = match views.as_deref_mut() {
+                        Some(views) => views.root_of(commit)?.map(|root| (at.to_owned(), root)),
+                        None => compose::read_root(dir, commit).map_err(core)?,
+                    };
                     let pinned = match &stands_for {
                         Some((own, root)) => pins(&mut objects, own, root, tracker)?,
                         None => true,
