@@ -1022,20 +1022,34 @@ impl Remote for HttpRemote {
         repos: &[String],
         scope: Scope,
     ) -> Result<Vec<Result<RepoCredential>>> {
-        if repos.is_empty() {
-            return Ok(Vec::new());
-        }
         #[derive(Deserialize)]
         struct Answers {
             credentials: Vec<serde_json::Value>,
         }
-        let answers: Answers = self.send(
-            "POST",
-            &format!("/v1/projects/{}/credentials", project_path(project)),
-            Some(serde_json::json!({ "repos": repos, "scope": scope.as_str() })),
-        )?;
-        Ok(answers
-            .credentials
+        // The remote answers at most this many repos a request (a 400 past it).
+        const AT_MOST: usize = 50;
+        let mut answered = Vec::with_capacity(repos.len());
+        for chunk in repos.chunks(AT_MOST) {
+            let answers: Answers = self.send(
+                "POST",
+                &format!("/v1/projects/{}/credentials", project_path(project)),
+                Some(serde_json::json!({ "repos": chunk, "scope": scope.as_str() })),
+            )?;
+            // Matched to the repos asked by position: an answer short of
+            // them would leave a repo with someone else's password, or none.
+            if answers.credentials.len() != chunk.len() {
+                return Err(NewgitError::Remote {
+                    status: 0,
+                    message: format!(
+                        "the remote answered {} credentials for {} repos asked",
+                        answers.credentials.len(),
+                        chunk.len()
+                    ),
+                });
+            }
+            answered.extend(answers.credentials);
+        }
+        Ok(answered
             .into_iter()
             .map(
                 |answer| match answer.get("status").and_then(|status| status.as_u64()) {
@@ -1736,5 +1750,96 @@ impl RemoteLink {
 
     pub fn connect(&self, acting: Acting<'_>) -> Result<Box<dyn Remote>> {
         (self.connect)(acting)
+    }
+}
+
+#[cfg(test)]
+mod credential_requests {
+    use super::{HttpRemote, Remote as _, Scope};
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+
+    /// A remote on a local port that answers every credentials request with
+    /// `answer(asked)` repos' worth, and says how many each asked.
+    fn remote(answer: fn(usize) -> usize) -> (HttpRemote, std::sync::mpsc::Receiver<usize>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let (sent, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let line = line.trim_end();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let repos = body["repos"].as_array().map_or(0, Vec::len);
+                let _ = sent.send(repos);
+                let (status, reply) = if repos > 50 {
+                    (400, serde_json::json!({ "error": "at most 50 repos" }))
+                } else {
+                    let credentials: Vec<serde_json::Value> = (0..answer(repos))
+                        .map(|n| serde_json::json!({ "repo": format!("r{n}"), "remote": "u", "username": "x", "password": "p", "expires_at": "2099-01-01T00:00:00Z" }))
+                        .collect();
+                    (200, serde_json::json!({ "credentials": credentials }))
+                };
+                let text = reply.to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+            }
+        });
+        (HttpRemote::new(&url, Some("t".to_owned())), asked)
+    }
+
+    #[test]
+    fn more_than_fifty_repos_go_in_requests_of_fifty() {
+        let (remote, asked) = remote(|asked| asked);
+        let repos: Vec<String> = (0..120).map(|n| format!("o.p.t.t{n}")).collect();
+        let answers = remote
+            .credentials("o/p", &repos, Scope::Read)
+            .expect("answered");
+        assert_eq!(answers.len(), 120);
+        assert!(answers.iter().all(Result::is_ok));
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [50, 50, 20]);
+        // None asked, nothing sent.
+        assert!(
+            remote
+                .credentials("o/p", &[], Scope::Read)
+                .expect("none")
+                .is_empty()
+        );
+        assert!(asked.try_iter().next().is_none());
+    }
+
+    #[test]
+    fn an_answer_short_of_the_repos_asked_is_refused() {
+        let (remote, _) = remote(|asked| asked - 1);
+        let repos: Vec<String> = (0..3).map(|n| format!("o.p.t.t{n}")).collect();
+        let error = remote
+            .credentials("o/p", &repos, Scope::Read)
+            .expect_err("short");
+        assert!(
+            error
+                .to_string()
+                .contains("answered 2 credentials for 3 repos"),
+            "{error}"
+        );
     }
 }

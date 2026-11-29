@@ -1973,11 +1973,11 @@ impl GitSource {
             .map(|elapsed| elapsed.as_nanos())
             .unwrap_or_default();
         let base = format!("{FETCHING_REFS}{}-{nanos}", std::process::id());
-        let staged: Vec<Result<Vec<Staged>>> = crate::concurrent::each(
+        let staged: Vec<Result<Option<Fetched>>> = crate::concurrent::each(
             &jobs.iter().enumerate().collect::<Vec<_>>(),
             |(index, job)| {
                 let Some(fetch) = plan(job)? else {
-                    return Ok(Vec::new());
+                    return Ok(None);
                 };
                 let stage = format!("{base}/{index}");
                 let moves: Vec<Staged> = fetch
@@ -1989,46 +1989,128 @@ impl GitSource {
                 let refspecs: Vec<String> =
                     moves.iter().map(|staged| staged.refspec.clone()).collect();
                 match Self::fetch_refs(location, &fetch.url, &refspecs, fetch.auth.as_deref()) {
-                    Ok(()) => Ok(moves),
+                    Ok(()) => Ok(Some((fetch.url, moves))),
                     Err(error) => Err(Staged::unstage(error, &moves)),
                 }
             },
         );
-        let mut moves = Vec::new();
+        let mut fetched = Vec::new();
         let mut failed = None;
         for result in staged {
             match result {
-                Ok(staged) => moves.extend(staged),
+                Ok(Some(job)) => fetched.push(job),
+                Ok(None) => {}
                 Err(error) => {
                     failed.get_or_insert(error);
                 }
             }
         }
-        if failed.is_none() && moves.iter().all(|staged| staged.moves.is_none()) {
+        if failed.is_none()
+            && fetched
+                .iter()
+                .flat_map(|(_, moves)| moves)
+                .all(|staged| staged.moves.is_none())
+        {
             return Ok(());
         }
+        // Every stage there is: this fetch's, and any another newgit left
+        // when it died part way.
         let mut list = location.to_vec();
-        let prefix = format!("{base}/");
-        list.extend(["for-each-ref", "--format=%(objectname) %(refname)", &prefix]);
-        let listing = run_git_env(&list, &[])?;
-        let mut transaction = String::new();
-        for (commit, staged_ref) in listing.lines().filter_map(|line| line.split_once(' ')) {
-            if failed.is_none()
-                && let Some(destination) = moves.iter().find_map(|staged| staged.back(staged_ref))
-            {
-                transaction.push_str(&format!("update {destination} {commit}\n"));
-            }
-            transaction.push_str(&format!("delete {staged_ref} {commit}\n"));
-        }
-        if !transaction.is_empty() {
-            let mut update = location.to_vec();
-            update.extend(["update-ref", "--stdin"]);
-            run_git_stdin(&update, transaction.as_bytes())?;
-        }
-        match failed {
+        list.extend([
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            FETCHING_REFS,
+        ]);
+        let listing = match run_git_env(&list, &[]) {
+            Ok(listing) => listing,
+            Err(error) => return Err(failed.unwrap_or(error)),
+        };
+        let staged_refs: Vec<(&str, &str)> = listing
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .collect();
+        let ours = format!("{base}/");
+        let moved = match failed {
             Some(error) => Err(error),
-            None => Ok(()),
+            None => Self::move_fetched(location, &fetched, &staged_refs, &ours),
+        };
+        // Then the stages go, on their own: a delete takes `packed-refs.lock`,
+        // which a fetch never needs, so its failing (a `gc` holding the lock)
+        // leaves them for the next fetch to sweep, and never fails this one.
+        let mut sweep = String::new();
+        for (commit, staged_ref) in &staged_refs {
+            if staged_ref.starts_with(&ours) || stage_abandoned(staged_ref) {
+                sweep.push_str(&format!("delete {staged_ref} {commit}\n"));
+            }
         }
+        if !sweep.is_empty() {
+            let mut delete = location.to_vec();
+            delete.extend(["update-ref", "--stdin"]);
+            let _ = run_git_stdin(&delete, sweep.as_bytes());
+        }
+        moved
+    }
+
+    /// Move each of `fetched`'s refs from its stage (`staged`, all of them
+    /// as listed; this fetch's start with `ours`) to where it belongs, in
+    /// one transaction of updates alone, so all move or none do. When it
+    /// fails (a ref in the way: the remote replaced `foo` by `foo/bar`), the
+    /// error is the fetch's whose refs could not move, as that fetch on its
+    /// own would have failed.
+    fn move_fetched(
+        location: &[&str],
+        fetched: &[Fetched],
+        staged: &[(&str, &str)],
+        ours: &str,
+    ) -> Result<()> {
+        let updates = |moves: &[Staged]| {
+            let mut transaction = String::new();
+            for (commit, staged_ref) in staged.iter().filter(|(_, name)| name.starts_with(ours)) {
+                if let Some(destination) = moves.iter().find_map(|staged| staged.back(staged_ref)) {
+                    transaction.push_str(&format!("update {destination} {commit}\n"));
+                }
+            }
+            transaction
+        };
+        let mut update = location.to_vec();
+        update.extend(["update-ref", "--stdin"]);
+        let every: Vec<Staged> = fetched
+            .iter()
+            .flat_map(|(_, moves)| moves.iter().cloned())
+            .collect();
+        let transaction = updates(&every);
+        if transaction.is_empty() {
+            return Ok(());
+        }
+        let Err(error) = run_git_stdin(&update, transaction.as_bytes()) else {
+            return Ok(());
+        };
+        // Which fetch's refs are in the way: each asked alone, prepared and
+        // aborted, so nothing is written.
+        for (url, moves) in fetched {
+            let alone = updates(moves);
+            if alone.is_empty() {
+                continue;
+            }
+            let check = format!("start\n{alone}prepare\nabort\n");
+            if let Err(NewgitError::SourceCommand { stderr, .. }) =
+                run_git_stdin(&update, check.as_bytes())
+            {
+                let given: Vec<&str> = moves.iter().map(|staged| staged.given.as_str()).collect();
+                return Err(Staged::unstage(
+                    NewgitError::SourceCommand {
+                        command: format!(
+                            "git {} fetch -- {url} {}",
+                            location.join(" "),
+                            given.join(" ")
+                        ),
+                        stderr,
+                    },
+                    moves,
+                ));
+            }
+        }
+        Err(error)
     }
 
     /// [`Self::fetch_refs`], with `flags` passed to `git fetch`.
@@ -2348,7 +2430,6 @@ const TEMPLATE_CARRY_NAMESPACE: &str = "refs/newgit-template";
 /// its large files went ahead, before the push gives up.
 const DROPPED_RETRIES: usize = 3;
 
-/// Whether fetching `refspec` may write a ref under `prefix`.
 /// One fetch of [`GitSource::fetch_together`]: `git fetch <url> <refspecs>`,
 /// authenticated with `auth` (an `Authorization` header).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2362,8 +2443,29 @@ pub struct Fetch {
 /// a name of the process's own, until all of them move at once.
 pub const FETCHING_REFS: &str = "refs/newgit/fetching/";
 
+/// Whether `staged`, a ref under [`FETCHING_REFS`], is a stage whose
+/// newgit is gone: its process died before it swept it.
+fn stage_abandoned(staged: &str) -> bool {
+    let Some(pid) = staged
+        .strip_prefix(FETCHING_REFS)
+        .and_then(|rest| rest.split_once('-'))
+        .and_then(|(pid, _)| pid.parse::<i32>().ok())
+    else {
+        return false;
+    };
+    pid != std::process::id() as i32
+        && matches!(
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
+            Err(nix::errno::Errno::ESRCH)
+        )
+}
+
+/// A fetch of [`GitSource::fetch_planned`] that came: its URL, and its
+/// refspecs as staged.
+type Fetched = (String, Vec<Staged>);
+
 /// A refspec of [`GitSource::fetch_planned`], and where it really goes.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Staged {
     /// What is fetched: into the stage, or (left alone) as given.
     refspec: String,
@@ -2439,6 +2541,7 @@ impl Staged {
     }
 }
 
+/// Whether fetching `refspec` may write a ref under `prefix`.
 fn writes_under(refspec: &str, prefix: &str) -> bool {
     let Some((_, destination)) = refspec.split_once(':') else {
         return false;

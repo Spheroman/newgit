@@ -4635,54 +4635,70 @@ impl BranchManager {
         // Source: the checkpoint's list, composed here from the trackers in Git
         // this person may read — the author's exact commits when they read
         // everything the author did.
-        //
-        // Trackers, resolved for whoever is spawning: each its own fetch
-        // into the tracker store, all of them while the source comes.
-        let me = remote.me()?.login;
-        let _ = crate::tracker_repo::ensure_store(&self.store.paths().tracker_store);
-        let states: Vec<(usize, &TrackerDefinition)> = record
-            .tracker_states
-            .iter()
-            .enumerate()
-            .filter_map(|(index, state)| {
-                self.trackers
-                    .iter()
-                    .find(|definition| definition.name == state.name)
-                    .map(|definition| (index, definition))
-            })
-            .collect();
-        let (imported, resolved) = std::thread::scope(|scope| {
-            let resolving = scope.spawn(|| {
-                crate::concurrent::each(&states, |(index, definition)| {
-                    self.resolve_imported_tracker(
-                        remote.as_ref(),
-                        &project,
-                        definition,
-                        &me,
-                        record.tracker_states[*index].content_rev.as_deref(),
-                    )
-                })
-            });
-            let imported = self.import_code(
-                remote.as_ref(),
-                &project,
-                from_slug,
-                checkpoint_id,
-                &record.code,
-                &mut warnings,
-            );
-            let resolved = resolving
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            (imported, resolved)
-        });
-        let imported = imported?;
+        let imported = self.import_code(
+            remote.as_ref(),
+            &project,
+            from_slug,
+            checkpoint_id,
+            &record.code,
+            &mut warnings,
+        )?;
         record.source.head_rev = imported.head.clone();
         record.source.dirty_rev = (imported.tip != imported.head).then(|| imported.tip.clone());
 
+        // Trackers, resolved for whoever is spawning, once the source came:
+        // a spawn that fails there leaves this machine's own tracker refs as
+        // they were. Every password one request, then each its own fetch
+        // into the tracker store, all at once.
+        let me = remote.me()?.login;
+        let _ = crate::tracker_repo::ensure_store(&self.store.paths().tracker_store);
+        let mut states = Vec::new();
+        let mut repos = Vec::new();
+        for (index, state) in record.tracker_states.iter().enumerate() {
+            let Some(definition) = self
+                .trackers
+                .iter()
+                .find(|definition| definition.name == state.name)
+            else {
+                continue;
+            };
+            let asks =
+                self.imported_tracker_repo(definition, &project, &me, state.content_rev.as_deref());
+            let at = asks.map(|repo| {
+                repos.push(repo);
+                repos.len() - 1
+            });
+            states.push((index, definition, at));
+        }
+        // A request that failed whole is each tracker's failure, said as a
+        // warning for each, as one tracker's refusal always was.
+        let answers = credentials_for(remote.as_ref(), &project, &repos, Scope::Read)
+            .unwrap_or_else(|error| {
+                let said = error.to_string();
+                repos
+                    .iter()
+                    .map(|_| Err(NewgitError::Unsupported(said.clone())))
+                    .collect()
+            });
+        let mut credentials: Vec<Option<Result<crate::remote::RepoCredential>>> =
+            answers.into_iter().map(Some).collect();
+        let states: Vec<_> = states
+            .into_iter()
+            .map(|(index, definition, at)| {
+                let credential = at.and_then(|at| credentials[at].take());
+                (index, definition, credential)
+            })
+            .collect();
+        let resolved = crate::concurrent::each(&states, |(index, definition, credential)| {
+            self.resolve_imported_tracker(
+                definition,
+                credential.as_ref(),
+                record.tracker_states[*index].content_rev.as_deref(),
+            )
+        });
         let resolved: Vec<(usize, _)> = states
             .iter()
-            .map(|(index, _)| *index)
+            .map(|(index, _, _)| *index)
             .zip(resolved)
             .collect();
         for (index, resolved) in resolved {
@@ -4818,14 +4834,36 @@ impl BranchManager {
         })
     }
 
+    /// The repo [`Self::resolve_imported_tracker`] needs a read password for,
+    /// or `None` when it needs none: a tracker never synced, or one whose
+    /// checkpoint rev this machine has.
+    fn imported_tracker_repo(
+        &self,
+        definition: &TrackerDefinition,
+        project: &str,
+        me: &str,
+        checkpoint_rev: Option<&str>,
+    ) -> Option<String> {
+        if definition.storage != Storage::Remote {
+            return None;
+        }
+        if definition.audience != "user" {
+            let rev = checkpoint_rev?;
+            if self.lane(&definition.name).has_rev(rev) {
+                return None;
+            }
+        }
+        Some(tracker_repo(project, definition, me))
+    }
+
     /// Which rev of `definition` someone importing a checkpoint gets, after
-    /// fetching it into the local lane; `Err` says why they get none.
+    /// fetching it into the local lane with `credential`, the remote's
+    /// answer for [`Self::imported_tracker_repo`]; `Err` says why they get
+    /// none.
     fn resolve_imported_tracker(
         &self,
-        remote: &dyn Remote,
-        project: &str,
         definition: &TrackerDefinition,
-        me: &str,
+        credential: Option<&Result<crate::remote::RepoCredential>>,
         checkpoint_rev: Option<&str>,
     ) -> std::result::Result<Option<String>, String> {
         let lane = self.lane(&definition.name);
@@ -4842,25 +4880,26 @@ impl BranchManager {
         let lanes = format!("--git-dir={}", self.store.paths().tracker_store);
         crate::tracker_repo::ensure_store(&self.store.paths().tracker_store)
             .map_err(|error| error.to_string())?;
+        let unasked = || format!("no read password was asked for `{}`", definition.name);
         if definition.audience == "user" {
             // Your own content, never the author's.
-            let repo = tracker_repo(project, definition, me);
-            let credential = match remote.credential(project, &repo, Scope::Read) {
-                Ok(credential) => credential,
-                Err(NewgitError::Remote { status: 404, .. }) => {
+            let credential = match credential {
+                Some(Ok(credential)) => credential,
+                Some(Err(NewgitError::Remote { status: 404, .. })) => {
                     return match lane.main() {
                         Some(rev) => Ok(Some(rev)),
                         None => Err(no_own_content(&definition.name)),
                     };
                 }
-                Err(error) => return Err(error.to_string()),
+                Some(Err(error)) => return Err(error.to_string()),
+                None => return Err(unasked()),
             };
             let pattern = format!("refs/trackers/{}/*", definition.name);
             GitSource::fetch_refs(
                 &[&lanes],
                 credential.remote.as_deref().unwrap_or_default(),
                 &[format!("+{pattern}:{pattern}")],
-                Some(&basic_auth_header(&credential)),
+                Some(&basic_auth_header(credential)),
             )
             .map_err(|error| error.to_string())?;
             return match lane.main() {
@@ -4877,20 +4916,20 @@ impl BranchManager {
         if lane.has_rev(rev) {
             return Ok(Some(rev.to_owned()));
         }
-        let repo = tracker_repo(project, definition, me);
-        let credential =
-            remote
-                .credential(project, &repo, Scope::Read)
-                .map_err(|error| match error {
-                    NewgitError::Remote { message, .. } => format!("refused: {message}"),
-                    other => other.to_string(),
-                })?;
+        let credential = match credential {
+            Some(Ok(credential)) => credential,
+            Some(Err(NewgitError::Remote { message, .. })) => {
+                return Err(format!("refused: {message}"));
+            }
+            Some(Err(error)) => return Err(error.to_string()),
+            None => return Err(unasked()),
+        };
         let rev_ref = format!("refs/trackers/{}/pins/{rev}", definition.name);
         GitSource::fetch_refs(
             &[&lanes],
             credential.remote.as_deref().unwrap_or_default(),
             &[format!("+{rev_ref}:{rev_ref}")],
-            Some(&basic_auth_header(&credential)),
+            Some(&basic_auth_header(credential)),
         )
         .map_err(|error| error.to_string())?;
         self.note_remote_has(&definition.name, &rev_ref);
@@ -12965,7 +13004,7 @@ impl BranchManager {
             .keys()
             .map(|tracker| self.git_repo(project, tracker))
             .collect();
-        let credentials = client.credentials(project, &repos, Scope::Read)?;
+        let credentials = credentials_for(client, project, &repos, Scope::Read)?;
         let mut fetches = Vec::new();
         for ((tracker, commit), credential) in list.iter().zip(credentials) {
             let credential = credential?;
@@ -13832,9 +13871,10 @@ impl BranchManager {
     /// (split already) and its uncommitted work (split here, off the branch),
     /// as a root commit each, indexed. A tracker the instance changed — its
     /// commit is neither the default branch's nor the one it last shared
-    /// with it (`pins_shared_with_main`) — is forked the first time and
-    /// gets its branch (`refs/heads/<instance>`) and the checkpoint's commit
-    /// pushed there. Returns the checkpoint as indexes.
+    /// with it (`pins_shared_with_main`) — is returned with its head and tip
+    /// commits, for [`Self::fork_sends`] to fork the first time and push its
+    /// branch (`refs/heads/<instance>`) and the checkpoint's commit to.
+    /// Returns the checkpoint as indexes, too.
     ///
     /// `head` is what splitting the record's head made (the sync split it
     /// into the instance's branches just before).
@@ -13845,8 +13885,7 @@ impl BranchManager {
         branch: &BranchInstance,
         record: &CheckpointRecord,
         head: crate::compose::State,
-    ) -> Result<(crate::checkpoint::CodeState, Vec<Outgoing>)> {
-        let root = self.store.paths().project_root.clone();
+    ) -> Result<(crate::checkpoint::CodeState, Vec<Changed>)> {
         let tip = match &record.source.dirty_rev {
             None => head.clone(),
             Some(dirty) => self.split_view(dirty, &branch.dropped)?.index,
@@ -13893,8 +13932,21 @@ impl BranchManager {
             }
             changed.push((tracker.clone(), head_commit.clone(), tip_commit.clone()));
         }
-        // Each fork asked for at once (a fork made already costs nothing:
-        // it is remembered); the pushes go with the checkpoint's others.
+        Ok((crate::checkpoint::CodeState { head, tip }, changed))
+    }
+
+    /// What `changed` (a tracker in Git, and its head and tip commits, from
+    /// [`Self::publish_code`]) sends to each fork, each fork asked for at once
+    /// (one made already costs nothing: it is remembered).
+    fn fork_sends(
+        &self,
+        remote: &dyn Remote,
+        project: &str,
+        branch: &BranchInstance,
+        checkpoint_id: &str,
+        changed: Vec<Changed>,
+    ) -> Result<Vec<Outgoing>> {
+        let root = self.store.paths().project_root.clone();
         let forks = crate::concurrent::each(&changed, |(tracker, _, _)| {
             self.fork_of(remote, project, branch, tracker)
         });
@@ -13908,12 +13960,12 @@ impl BranchManager {
                 location: vec!["-C".to_owned(), root.to_string()],
                 refspecs: vec![
                     format!("+{head_commit}:refs/heads/{}", branch.slug),
-                    format!("+{tip_commit}:{}", fork_checkpoint_ref(&record.id)),
+                    format!("+{tip_commit}:{}", fork_checkpoint_ref(checkpoint_id)),
                 ],
                 fork: true,
             });
         }
-        Ok((crate::checkpoint::CodeState { head, tip }, sends))
+        Ok(sends)
     }
 
     /// Push every one of `sends`, at once, each with its credential (one
@@ -13929,7 +13981,7 @@ impl BranchManager {
         sends: Vec<Outgoing>,
     ) -> Result<Vec<(String, String)>> {
         let repos: Vec<String> = sends.iter().map(|send| send.repo.clone()).collect();
-        let credentials = remote.credentials(project, &repos, Scope::Write)?;
+        let credentials = credentials_for(remote, project, &repos, Scope::Write)?;
         let mut left_out = Vec::new();
         let mut going = Vec::new();
         for (send, credential) in sends.into_iter().zip(credentials) {
@@ -13972,9 +14024,15 @@ impl BranchManager {
             })
             .map(|(index, _)| index)
             .collect();
+        // Whatever fails here is the push's failure, said first; the pushes
+        // that landed are still recorded below.
+        let mut failed = None;
         if !refused.is_empty() {
-            let held = crate::snapshots::held(&self.store.paths().project_root)?;
-            if !held.is_empty() {
+            let history = || -> Result<bool> {
+                let held = crate::snapshots::held(&self.store.paths().project_root)?;
+                if held.is_empty() {
+                    return Ok(false);
+                }
                 if let Some(Err(error)) = pushed.get(refused[0]) {
                     eprintln!(
                         "the remote refused a push from this snapshot clone ({error}); fetching \
@@ -13984,15 +14042,21 @@ impl BranchManager {
                 for tracker in held.keys() {
                     self.need_history(tracker)?;
                 }
-                let again: Vec<&(Outgoing, crate::remote::RepoCredential)> =
-                    refused.iter().map(|index| &going[*index]).collect();
-                let retried = crate::concurrent::each(&again, |send| push(send));
-                for (index, result) in refused.into_iter().zip(retried) {
-                    pushed[index] = result;
+                Ok(true)
+            };
+            match history() {
+                Ok(true) => {
+                    let again: Vec<&(Outgoing, crate::remote::RepoCredential)> =
+                        refused.iter().map(|index| &going[*index]).collect();
+                    let retried = crate::concurrent::each(&again, |send| push(send));
+                    for (index, result) in refused.into_iter().zip(retried) {
+                        pushed[index] = result;
+                    }
                 }
+                Ok(false) => {}
+                Err(error) => failed = Some(error),
             }
         }
-        let mut failed = None;
         for ((send, _), result) in going.iter().zip(pushed) {
             match result {
                 Ok(()) if !send.fork => self.record_pushed(&send.repo, &send.refspecs),
@@ -14100,11 +14164,11 @@ impl BranchManager {
             });
             imports.push((tracker.clone(), forked, snapshot, at, own));
         }
-        let mut credentials: Vec<Option<Result<crate::remote::RepoCredential>>> = remote
-            .credentials(project, &repos, Scope::Read)?
-            .into_iter()
-            .map(Some)
-            .collect();
+        let mut credentials: Vec<Option<Result<crate::remote::RepoCredential>>> =
+            credentials_for(remote, project, &repos, Scope::Read)?
+                .into_iter()
+                .map(Some)
+                .collect();
         let mut take = |index: usize| {
             credentials
                 .get_mut(index)
@@ -14916,14 +14980,16 @@ impl BranchManager {
             .index;
 
         let remote = link.connect(Acting::Workspace(&branch.workspace_path))?;
-        let (code, mut sends) =
+        let (code, changed) =
             self.publish_code(remote.as_ref(), &binding.project, branch, record, head)?;
         let mut record = record.clone();
         record.code = code;
 
         let mut login = None;
-        // What each tracker would send, and where, after each fork's: then
-        // every password in one request, and every push at once.
+        // What each tracker would send, and where, every one checked before
+        // any fork is asked for, so a refusal leaves nothing on the remote:
+        // then each fork, every password in one request, every push at once.
+        let mut outside = Vec::new();
         for state in &record.tracker_states {
             let Some(rev) = &state.content_rev else {
                 continue;
@@ -14961,7 +15027,7 @@ impl BranchManager {
                 continue;
             }
             let location = format!("--git-dir={}", self.store.paths().tracker_store);
-            sends.push(Outgoing {
+            outside.push(Outgoing {
                 tracker: state.name.clone(),
                 repo,
                 url: None,
@@ -14973,6 +15039,14 @@ impl BranchManager {
                 fork: false,
             });
         }
+        let mut sends = self.fork_sends(
+            remote.as_ref(),
+            &binding.project,
+            branch,
+            &record.id,
+            changed,
+        )?;
+        sends.extend(outside);
         let left_out = self.push_outgoing(remote.as_ref(), &binding.project, sends)?;
 
         record
@@ -18167,6 +18241,33 @@ enum Imported {
     Readable(Option<crate::snapshots::Source>),
     LeftOut(String),
 }
+
+/// [`Remote::credentials`] for `repos`, one answer for each: matched to the
+/// repos by position, so an answer list of another length is refused, never
+/// zipped short (a send left out, and a record naming what never went).
+fn credentials_for(
+    remote: &dyn Remote,
+    project: &str,
+    repos: &[String],
+    scope: Scope,
+) -> Result<Vec<Result<crate::remote::RepoCredential>>> {
+    let answers = remote.credentials(project, repos, scope)?;
+    if answers.len() != repos.len() {
+        return Err(NewgitError::Remote {
+            status: 0,
+            message: format!(
+                "the remote answered {} credentials for {} repos asked",
+                answers.len(),
+                repos.len()
+            ),
+        });
+    }
+    Ok(answers)
+}
+
+/// A tracker in Git a checkpoint changed: its name, head commit and tip
+/// commit, for its fork.
+type Changed = (String, String, String);
 
 /// What a checkpoint sends one repo on the remote: a fork of a tracker in
 /// Git, from the project repo, or a tracker outside Git, from the store.

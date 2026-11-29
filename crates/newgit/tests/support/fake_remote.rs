@@ -97,6 +97,9 @@ struct State {
     /// Answer `GET /v1/me` with this login instead of the caller's: a
     /// remote lying about who you are.
     me_as: Option<String>,
+    /// Failure injection: answer a request for several credentials with
+    /// one fewer than it asked.
+    short_credentials: bool,
 }
 
 /// A tracker's definition as the remote reads it, from `access`'s `main`:
@@ -818,7 +821,11 @@ fn route(
                 (200, credential(repo))
             };
             if let Some(list) = body["repos"].as_array() {
-                let answers: Vec<Value> = list
+                // Like the real remote: at most 50 repos a request.
+                if list.is_empty() || list.len() > 50 {
+                    return (400, json!({ "error": "repos must list 1 to 50 repos" }));
+                }
+                let mut answers: Vec<Value> = list
                     .iter()
                     .map(|repo| {
                         let repo = repo.as_str().unwrap_or_default();
@@ -828,6 +835,9 @@ fn route(
                         }
                     })
                     .collect();
+                if state.short_credentials {
+                    answers.pop();
+                }
                 return (200, json!({ "credentials": answers }));
             }
             one(body["repo"].as_str().unwrap_or_default())

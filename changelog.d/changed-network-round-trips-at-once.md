@@ -9,6 +9,7 @@
   once all have come, so a failure in one still names that tracker's fetch
   and moves no ref; a checkpoint asks for every write password in one
   request and pushes every fork and tracker at once; and a spawn from a
-  checkpoint asks every read password in one request where it asked one per
+  checkpoint asks the read passwords of its trackers in Git in one request,
+  and of its trackers outside Git in one more, where it asked one per
   tracker. At 40 ms to the remote, that is about 1.4 s less for a push,
-  1.2 s for a merge and 0.8 s for a spawn from a checkpoint.
+  1.2 s for a merge and 0.5 s for a spawn from a checkpoint.

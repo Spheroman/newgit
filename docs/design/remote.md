@@ -525,18 +525,26 @@ it, so `undo` on this machine still restores it.
 Round trips nothing orders go at once (`crate::concurrent`, six at a
 time). Every Git fetch or push is a fresh connection to the remote, about
 five round trips before the remote does any work, so one after another
-they were most of a push over the internet. A sync asks for every fork it
-needs at once, then every write password in one `credentials` request,
+they were most of a push over the internet. A sync checks everything it
+would send first (plaintext, stale audiences, dropped commits), then asks
+for every fork it needs at once, then every write password in one
+`credentials` request (fifty repos a request at most, as the remote takes),
 forks' and trackers' outside Git together, then pushes all of them at once;
 the checkpoint record goes up last, only after every push landed. Fetching
 each tracker's branches for a list (a merge's base, `main` for composing)
-goes the same way, with one rule that keeps it safe: each fetch writes its
-refs under `refs/newgit/fetching/<process>/`, never another fetch's, and
-when all have come one `update-ref --stdin` moves them where they belong.
-A fetch that fails moves nothing, and its error is the one that fetch alone
-gives. `spawn --from-checkpoint` asks every tracker's read password in one
-request and fetches the trackers in Git, and the trackers outside Git, all
-at once. What still waits on something stays in order: a fork before its
+goes the same way: each fetch writes its refs under
+`refs/newgit/fetching/<pid>-<time>/`, never another fetch's, and when all
+have come one transaction of updates alone moves them where they belong,
+all or none. Deleting the stages is a second, best-effort transaction:
+deletes take `packed-refs.lock`, which a fetch never needed, so a `gc`
+holding it leaves them for the next such fetch, which sweeps the stages of
+any newgit no longer running. A fetch that fails moves nothing, and its
+error is the one that fetch alone gives, a ref in the way included.
+`spawn --from-checkpoint` asks the read passwords of every tracker in Git
+in one request and fetches them at once; once that source has come, the
+trackers outside Git get theirs in one more request and are fetched at
+once too, so a spawn that fails never touched this machine's own tracker
+refs. What still waits on something stays in order: a fork before its
 push, every push before the record, and snapshot fetches, which rewrite the
 repo's `shallow` file, one at a time under their lock.
 
