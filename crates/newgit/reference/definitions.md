@@ -2422,7 +2422,7 @@ An entry is one of:
 | --- | --- | --- | --- | --- |
 | `url` | string | yes | — | where to push. `<host>/<path>` (`github.com/acme/widget`) means `https://<host>/<path>.git`; anything else (an `https://` or `git@` URL, a path) is used as written. A bare `acme/widget` is refused, since it could be a directory. Pushed with plain `git push`, so your own Git credentials apply (`gh auth setup-git` sets them up for GitHub). |
 | `branch` | string | no | `main` | the branch the export is pushed to. |
-| `branches` | bool | no | `false` | also export each instance's branch, every time its workspace pushes, so a pull request can be opened against the target (see below). |
+| `branches` | bool | no | `false` | also export each instance's branch when its workspace pushes work in a tracker the target ships, so a pull request can be opened against the target (see below). |
 | `name` | string | no | the repository's name | the target's name: `--remote` takes it, and it is the target's remote in each workspace, so it may not be `origin`. `github.com/acme/widget` is `widget`. |
 
 What ships fails closed. A target ships the tracker declaring it and every
@@ -2598,8 +2598,9 @@ On a newgit remote a workspace's `origin` is the newgit endpoint, which `gh`
 cannot map to a GitHub repository. A target with `branches = true` fills
 that gap:
 
-- **Each push from a workspace exports the instance's branch** to the
-  target as it sees it (the same trackers as its `main`), after the push
+- **A push from a workspace exports the instance's branch** to the
+  target as it sees it (the same trackers as its `main`) when the work
+  changed a tracker the target ships, after the push
   itself has succeeded. A failure there is a warning in the push's output,
   not a failed push; `newgit export <instance> --remote <target>` exports
   the branch again as last pushed. A force-push follows a force-push, over
@@ -2632,15 +2633,17 @@ that gap:
   the branch. When more than one does, the push names the command to run for
   each: `gh pr create -R <repo> --head <branch>`, `<repo>` being the
   target's `url` (`gh` takes `github.com/<owner>/<repo>` as it is). Before any work, and when no target ships a tracker the
-  work touched, every `branches = true` target takes the branch, and `gh`
-  resolves the target only if it is the sole one.
+  work touched, no target takes the branch (it would be the target's `main`
+  again, and a pull request of it empty), and `gh` resolves the target only
+  if it is the sole one. A tracker the instance dropped is never work of
+  its, wherever its pin is.
 - **Pushing to the target's remote directly is refused**, naming `git push
   origin`: it would skip the checkpoint and could carry trackers the target
   withholds.
 
 Without a newgit remote, a workspace's `origin` is already the real
-repository; `branches = true` still exports each pushed branch, but adds no
-remote.
+repository; `branches = true` still exports a pushed branch as above, but
+adds no remote.
 
 ---
 

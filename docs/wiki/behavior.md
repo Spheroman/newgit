@@ -23,7 +23,8 @@ and is not judged again. Exporting again
 fast-forwards, after bringing in whatever was merged on the target since,
 and the push uses your own Git credentials, so `gh`, GitHub
 Actions, and anyone cloning from GitHub keep working. With `branches =
-true`, every push from a workspace exports its branch there too, and on a
+true`, a push from a workspace exports its branch there too when its work
+changed something the target ships, and on a
 newgit remote the workspace gets the target as the remote `gh` resolves, so
 an agent's `git push` then `gh pr create` opens a real pull request.
 

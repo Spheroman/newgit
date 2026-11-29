@@ -1504,7 +1504,8 @@ export = "inherit"       # ships inside t3code's export, wherever that goes
   where something ships takes an owner's merge, where `exports/` was
   ordinary root content.
 - **A branch there is newgit's.** With `branches = true`, an instance's
-  push exports its branch, composed for the target; nothing else is meant to
+  push exports its branch, composed for the target, when its work changed a
+  tracker the target ships (#495); nothing else is meant to
   write it, though nothing there stops anyone. It is the target's `main` plus
   the instance's own commits, whichever
   of the two was exported first: both are composed from the same root

@@ -2014,8 +2014,10 @@ instance's branch, or of a tag, passes that check (the remote's own export
 of its GitHub mirrors does not yet, [serve.md](serve.md)), but it reads this machine's record of what
 it last exported there: with no record, or a record older than another
 machine's export, a rewrite cannot be told from history of the target's
-own (#473). With `branches = true`, every push from a workspace exports its
-branch there too: the target's `main` plus the instance's own commits,
+own (#473). With `branches = true`, a push from a workspace whose work
+changed a tracker the target ships exports its branch there too (a push
+that changed nothing it ships sends it nothing): the target's `main` plus
+the instance's own commits,
 whichever was exported first. `newgit export <instance> --remote <name>`
 exports that branch again as last pushed, for an export that failed, or
 with `--force` to replace it whatever it holds. A branch whose commits
