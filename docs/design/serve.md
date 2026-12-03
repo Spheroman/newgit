@@ -298,7 +298,10 @@ Resolved loudly; each is reversible.
    head the merge lands on.
 5. **Checks run here, at once.** Ancestry, "only pins moved", the history
    walk, and what root's commit pins are local `git` reads. Nothing answers
-   202.
+   202. The history walk's `git log` is read by `compose::parse_log`, the
+   parser the client's outgoing walks use: each commit is marked by two empty
+   fields (no path is empty), so no file name reads as a commit, and output
+   it does not recognise is "cannot say", counted as touched.
 6. **Definitions are cached until a tracker repo's own refs move.** They are
    read from trackers' `main`, which moves only through this server (a push
    to a repo's own refs, a branch made, a project made or deleted), so the

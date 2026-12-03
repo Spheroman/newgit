@@ -288,10 +288,16 @@ fn history_touches_asked(
     next: &str,
     approved: &[String],
 ) -> Option<bool> {
+    // `-z` and `LOG_FORMAT`: names as stored (never quoted), and each
+    // commit marked by two empty fields, which no path is, so a name that
+    // looks like a header cannot be read as one. `--no-renames`: a rename
+    // lists only its new name, so a file moved into `.newgit/pins/` would
+    // otherwise hide what it left.
     let mut args = vec![
         "log",
         "-z",
-        "--format=%x01%H %P",
+        "--no-renames",
+        newgit_core::compose::LOG_FORMAT,
         "--name-only",
         "--diff-merges=first-parent",
         next,
@@ -303,23 +309,24 @@ fn history_touches_asked(
     if !output.status.success() {
         return None;
     }
-    // `-z`, and each commit's header marked by \x01, which no path holds:
-    // names as stored (never quoted), and a name that looks like a header
-    // cannot be read as one.
-    for field in output.stdout.split(|&byte| byte == 0) {
-        let field = field.strip_prefix(b"\n").unwrap_or(field);
-        if let Some(header) = field.strip_prefix(b"\x01") {
-            let ids = header
-                .split(|&byte| byte == b' ')
-                .filter(|id| !id.is_empty());
-            if ids.count() < 2 {
-                return Some(true); // a root commit: everything in it is new
-            }
-        } else if !field.is_empty() && !field.starts_with(b".newgit/pins/") {
-            return Some(true);
-        }
-    }
-    Some(false)
+    only_pins_in(&output.stdout)
+}
+
+/// Whether the `git log` output `log` (in `LOG_FORMAT`) has a root commit or
+/// a path outside `.newgit/pins/` in it: `Some(false)` when every commit
+/// changed nothing else. `None` when the output is not one this reads: what
+/// is not read is not judged, and the caller counts it as touched.
+fn only_pins_in(log: &[u8]) -> Option<bool> {
+    let log = String::from_utf8_lossy(log);
+    let commits = newgit_core::compose::parse_log(&log).ok()?;
+    Some(commits.iter().any(|commit| {
+        // A root commit: everything in it is new.
+        commit.parents.is_empty()
+            || commit
+                .paths
+                .iter()
+                .any(|path| !path.starts_with(".newgit/pins/"))
+    }))
 }
 
 /// Every commit `tracker` was ever the head of on `branch`.
@@ -2119,6 +2126,9 @@ fn check_moves(
     }
     Ok(moves)
 }
+
+#[cfg(test)]
+mod history_tests;
 
 #[cfg(test)]
 mod tests {
