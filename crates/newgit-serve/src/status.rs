@@ -54,6 +54,9 @@ pub fn status(app: &App, db: DbGuard<'_>, caller: &Caller) -> ApiResult<ApiRespo
             "finished": pass.finished,
             "stores": pass.stores,
             "landings_removed": pass.landings_removed,
+            "endpoints": pass.endpoints,
+            "views_serving": pass.views_serving,
+            "orphaned": pass.orphaned,
             "failed": pass.failed,
         })
     });

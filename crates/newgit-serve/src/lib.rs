@@ -83,6 +83,8 @@ pub struct App {
     pub rooted: rooted::Worker,
     /// Garbage collection, in the background (`maintenance`).
     pub maintenance: maintenance::Maintenance,
+    /// The endpoint cache's views being served, which collection keeps.
+    pub serving: maintenance::Serving,
     /// What GitHub is to this server, from `--github`.
     pub github: mirror::GithubConfig,
     /// The mirror threads' wake-ups (`mirror`).
@@ -155,6 +157,7 @@ impl App {
             pushes: landing::Pushes::default(),
             rooted: rooted::Worker::default(),
             maintenance: maintenance::Maintenance::default(),
+            serving: maintenance::Serving::default(),
             github,
             mirrors: mirror::Mirrors::default(),
             _lock: lock,

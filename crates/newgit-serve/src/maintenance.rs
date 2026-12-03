@@ -32,9 +32,22 @@
 //!   than [`grace`]: a push, a fork's start, or a merge writes objects
 //!   before a ref names them, outside the root's lock, and Git keeps fresh
 //!   ones for exactly that.
+//! - **Every home on disk**, not only those with a `projects` row: a
+//!   directory under `homes/` that is no project's (one deleted whose
+//!   directory stayed, or one an interrupted migration left) is collected
+//!   like any home and named in `GET /v1/serve/status`, never removed. What
+//!   is in it may be all that is left of something, and only an operator
+//!   can say it is not (#470).
+//! - **The endpoint's cache** (`<data>/endpoint/<owner>/<project>/`, the
+//!   per-fetch composer's stores and the views it composed) is emptied,
+//!   not collected: every one of it is made again from the home's stores
+//!   by the next fetch that needs it, and a per-fetch composition walks the
+//!   whole history whatever is cached. Emptied holding the project's
+//!   compose lock, so no composition is half-way through it, and keeping
+//!   each view a fetch is being served from (#469).
 //!
-use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -77,8 +90,16 @@ pub struct Pass {
     pub stores: usize,
     /// Merges' landings removed.
     pub landings_removed: usize,
-    /// What failed, by home (`landing.git` for the log), and why: tried
-    /// again at the next pass.
+    /// Projects whose endpoint cache was emptied.
+    pub endpoints: usize,
+    /// Views in those caches kept because a fetch was being served from
+    /// them: emptied at the next pass.
+    pub views_serving: usize,
+    /// Homes on disk with no `projects` row: collected like any other, and
+    /// never removed, so an operator can see them and decide.
+    pub orphaned: Vec<String>,
+    /// What failed, by home (`landing.git` for the log, `endpoint/<home>`
+    /// for an endpoint cache), and why: tried again at the next pass.
     pub failed: BTreeMap<String, String>,
 }
 
@@ -109,6 +130,62 @@ pub struct Collected {
     pub unswept: Vec<String>,
 }
 
+/// What emptying one project's endpoint cache did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Emptied {
+    /// Stores, views, and leftovers removed.
+    pub removed: usize,
+    /// Views kept because a fetch is being served from them.
+    pub serving: usize,
+}
+
+/// The views of the endpoint's cache a fetch is being served from right
+/// now, each counted while its `git upload-pack` runs. A view is taken
+/// holding its project's compose lock (`git_http::endpoint`), and the
+/// cache is emptied holding it too, so none starts being served while a
+/// pass empties its cache.
+#[derive(Default, Clone)]
+pub struct Serving(Arc<Mutex<HashMap<Utf8PathBuf, usize>>>);
+
+/// A view being served: counted until this is dropped.
+pub struct Served {
+    serving: Serving,
+    view: Utf8PathBuf,
+}
+
+impl Serving {
+    /// Count `view` as served until what this returns is dropped.
+    pub fn start(&self, view: &Utf8Path) -> Served {
+        *self.lock().entry(view.to_owned()).or_default() += 1;
+        Served {
+            serving: self.clone(),
+            view: view.to_owned(),
+        }
+    }
+
+    pub fn has(&self, view: &Utf8Path) -> bool {
+        self.lock().contains_key(view)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Utf8PathBuf, usize>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let mut serving = self.serving.lock();
+        if let Some(count) = serving.get_mut(&self.view) {
+            *count -= 1;
+            if *count == 0 {
+                serving.remove(&self.view);
+            }
+        }
+    }
+}
+
 /// Start the background thread, unless [`every`] says none: its first pass
 /// [`grace`] from now (or [`every`], if sooner), then one every [`every`].
 pub fn start(app: &std::sync::Arc<App>) {
@@ -129,8 +206,10 @@ pub fn start(app: &std::sync::Arc<App>) {
         });
 }
 
-/// One pass: the landing log, then every home. A home that fails is said
-/// and left for the next pass; the rest go on.
+/// One pass: the landing log, then every home (each with a `projects`
+/// row, and each on disk without one), then every endpoint cache. A home
+/// or a cache that fails is said and left for the next pass; the rest go
+/// on.
 pub fn run(app: &App) -> Pass {
     let mut pass = Pass {
         started: db::now_iso(),
@@ -144,14 +223,25 @@ pub fn run(app: &App) -> Pass {
         pass.failed
             .insert("landing.git".to_owned(), error.cause().to_owned());
     }
-    let homes = db::project_keys(&app.db.lock()).unwrap_or_default();
-    for home in homes {
-        match collect_home(app, &home) {
+    let data = &app.config.data;
+    // Disk first, then the rows: a project made meanwhile has its row by
+    // the time its directory is read here.
+    let on_disk = homes_under(&data.join("homes"));
+    let rows: BTreeSet<String> = db::project_keys(&app.db.lock())
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    for home in rows.union(&on_disk) {
+        if !rows.contains(home) {
+            pass.orphaned.push(home.clone());
+        }
+        match collect_home(app, home) {
             Ok(collected) => {
                 pass.stores += collected.stores;
                 pass.landings_removed += collected.landings_removed;
                 if !collected.unswept.is_empty() {
-                    pass.failed.insert(home, collected.unswept.join("; "));
+                    pass.failed
+                        .insert(home.clone(), collected.unswept.join("; "));
                 }
             }
             Err(error) => {
@@ -159,7 +249,37 @@ pub fn run(app: &App) -> Pass {
                     "newgit serve: collecting {home}: {} (tried again at the next pass)",
                     error.cause()
                 );
-                pass.failed.insert(home, error.cause().to_owned());
+                pass.failed.insert(home.clone(), error.cause().to_owned());
+            }
+        }
+    }
+    // A home is listed as no project's only if it still is: one made while
+    // this pass ran has its row now.
+    if !pass.orphaned.is_empty() {
+        let db = app.db.lock();
+        pass.orphaned
+            .retain(|home| db::project(&db, home).is_ok_and(|found| found.is_none()));
+    }
+    for orphan in &pass.orphaned {
+        eprintln!(
+            "newgit serve: {orphan} is on disk under homes/ but is no project's: \
+             collected, and left for an operator to remove"
+        );
+    }
+    for home in homes_under(&data.join("endpoint")) {
+        match collect_endpoint(app, &home) {
+            Ok(emptied) => {
+                pass.endpoints += usize::from(emptied.removed > 0);
+                pass.views_serving += emptied.serving;
+            }
+            Err(error) => {
+                eprintln!(
+                    "newgit serve: emptying the endpoint cache of {home}: {} \
+                     (tried again at the next pass)",
+                    error.cause()
+                );
+                pass.failed
+                    .insert(format!("endpoint/{home}"), error.cause().to_owned());
             }
         }
     }
@@ -172,6 +292,109 @@ pub fn run(app: &App) -> Pass {
         .passes
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     pass
+}
+
+/// Every `<owner>/<project>` directory under `dir` where the server keeps a
+/// project's (a project's key, as [`parse_project_key`] spells it), whether
+/// or not one has a row.
+fn homes_under(dir: &Utf8Path) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let Ok(owners) = dir.read_dir_utf8() else {
+        return found;
+    };
+    for owner in owners.flatten() {
+        if !owner.path().is_dir() {
+            continue;
+        }
+        let Ok(projects) = owner.path().read_dir_utf8() else {
+            continue;
+        };
+        for project in projects.flatten() {
+            let key = format!("{}/{}", owner.file_name(), project.file_name());
+            if project.path().is_dir() && parse_project_key(&key).is_some_and(|id| id.key() == key)
+            {
+                found.insert(key);
+            }
+        }
+    }
+    found
+}
+
+/// Empty `home`'s endpoint cache (`<data>/endpoint/<owner>/<project>/`):
+/// its stores (`trackers.git`, `snapshots.git`, `compose.git`), every view
+/// no fetch is being served from, and anything a stopped composition left.
+/// All of it is made again from the home's stores by the next fetch that
+/// needs it, and to the same ids. Holds the project's compose lock, which
+/// every composition into the cache holds, and which a fetch takes its
+/// view under ([`Serving`]). Each is renamed aside before it is removed,
+/// so a removal that stops part way leaves nothing a composition would take
+/// for whole. Never called from an async task.
+pub fn collect_endpoint(app: &App, home: &str) -> ApiResult<Emptied> {
+    let Some(id) = parse_project_key(home) else {
+        return Err(HttpError::internal(format!("`{home}` is not a home")));
+    };
+    let dir = app
+        .config
+        .data
+        .join("endpoint")
+        .join(&id.owner)
+        .join(&id.name);
+    let compose = app.compose_lock(&id.key());
+    let _composing = compose.blocking_lock();
+    // For the test that fetches while a cache is emptied.
+    app.log.wait_while("hold-endpoint-collect");
+    let mut emptied = Emptied::default();
+    let views = dir.join("views");
+    for entry in entries(&dir) {
+        if entry != views {
+            remove_aside(&entry)?;
+            emptied.removed += 1;
+        }
+    }
+    for entry in entries(&views) {
+        if app.serving.has(&entry) {
+            emptied.serving += 1;
+        } else {
+            remove_aside(&entry)?;
+            emptied.removed += 1;
+        }
+    }
+    // Left empty, the directories go too: a deleted project's never come
+    // back. Whatever is in them stays.
+    let _ = std::fs::remove_dir(&views);
+    let _ = std::fs::remove_dir(&dir);
+    Ok(emptied)
+}
+
+fn entries(dir: &Utf8Path) -> Vec<Utf8PathBuf> {
+    let Ok(read) = dir.read_dir_utf8() else {
+        return Vec::new();
+    };
+    let mut found: Vec<Utf8PathBuf> = read
+        .flatten()
+        .map(|entry| entry.path().to_owned())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Remove `path`, a directory renamed out of the way first (unless it is
+/// one already: `.<name>.gone-…`).
+fn remove_aside(path: &Utf8Path) -> ApiResult<()> {
+    let name = path.file_name().unwrap_or("entry");
+    if !path.is_dir() {
+        std::fs::remove_file(path)?;
+        return Ok(());
+    }
+    let gone = if name.starts_with('.') && name.contains(".gone-") {
+        path.to_owned()
+    } else {
+        let gone = path.with_file_name(format!(".{name}.gone-{}", crate::tokens::random_hex(6)));
+        std::fs::rename(path, &gone)?;
+        gone
+    };
+    std::fs::remove_dir_all(&gone)?;
+    Ok(())
 }
 
 /// Collect `home`: its merges' landings nothing waits in removed, then
