@@ -9375,6 +9375,11 @@ impl BranchManager {
                 let _ = self.source.delete_ref(&name);
             }
         }
+        // And where its forks were: the remote deleted them above (#500).
+        let forks = forks_dir(&self.store.paths().project_root, &branch.slug);
+        if forks.exists() {
+            let _ = std::fs::remove_dir_all(&forks);
+        }
         if let Some(id) = &keep.checkpoint {
             branch.removed_to = Some(id.clone());
             branch.updated_at = Utc::now();
@@ -15106,6 +15111,11 @@ impl BranchManager {
     /// still fails the sync.
     /// Where `branch`'s fork of `tracker` is, remembered once the remote has
     /// made it: asking again costs a round trip on every checkpoint.
+    ///
+    /// Remembered for this instance, not its name (#500): `remove` deletes
+    /// the forks on the remote, so an instance spawned again under the name
+    /// has none until it asks. A record without the instance's id, written
+    /// before it was kept, may be an earlier instance's and is asked again.
     fn fork_of(
         &self,
         remote: &dyn Remote,
@@ -15113,25 +15123,24 @@ impl BranchManager {
         branch: &BranchInstance,
         tracker: &str,
     ) -> Result<crate::remote::RepoLocation> {
-        let path = self
-            .store
-            .paths()
-            .project_root
-            .join(".newgit/local/forks")
-            .join(&branch.slug)
+        let path = forks_dir(&self.store.paths().project_root, &branch.slug)
             .join(format!("{tracker}.json"));
-        if let Some(fork) = std::fs::read_to_string(&path)
+        if let Some(known) = std::fs::read_to_string(&path)
             .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(|text| serde_json::from_str::<KnownFork>(&text).ok())
+            && known.instance.as_deref() == Some(branch.id.as_str())
         {
-            return Ok(fork);
+            return Ok(known.fork);
         }
         let fork = remote.fork(project, &branch.slug, tracker)?;
         // Only a fork that exists: one still being made is asked about again.
         if fork.remote.is_some()
             && let Some(parent) = path.parent()
             && std::fs::create_dir_all(parent).is_ok()
-            && let Ok(text) = serde_json::to_string(&fork)
+            && let Ok(text) = serde_json::to_string(&KnownFork {
+                instance: Some(branch.id.clone()),
+                fork: fork.clone(),
+            })
         {
             let _ = std::fs::write(&path, text);
         }
@@ -18606,6 +18615,20 @@ struct Outgoing {
     location: Vec<String>,
     refspecs: Vec<String>,
     fork: bool,
+}
+
+/// Where this machine remembers instance `slug`'s forks on the remote.
+fn forks_dir(project_root: &Utf8Path, slug: &str) -> Utf8PathBuf {
+    project_root.join(".newgit/local/forks").join(slug)
+}
+
+/// A fork the remote made, and the instance (its id) it was made for.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct KnownFork {
+    #[serde(default)]
+    instance: Option<String>,
+    #[serde(flatten)]
+    fork: crate::remote::RepoLocation,
 }
 
 /// An instance's fork of one tracker in Git on the remote.
