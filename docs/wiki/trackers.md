@@ -76,7 +76,11 @@ What that guarantees, and what it does not:
 - File names, sizes, link targets, commit messages, authors, and dates are
   visible.
 - Revs pushed before a tracker was encrypted stay on the remote in
-  plaintext: rotate what they held.
+  plaintext: rotate what they held. Revs never pushed are encrypted before
+  they go: a per-user tracker's `main` merged in plaintext (before
+  encryption, or while no remote was linked) is encrypted by the next
+  checkpoint as a new history in its place, which it says, and the
+  plaintext rev stays on your machine.
 - A teammate on an older newgit sees ciphertext, and a capture of theirs
   would push plaintext.
 

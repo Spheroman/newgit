@@ -15264,6 +15264,19 @@ impl BranchManager {
             }
             // Nothing in plaintext, and nothing to a stale audience (#338).
             self.refuse_plaintext(definition, rev)?;
+            // A per-user `main` rides along. Merged while no remote was
+            // linked, or before newgit encrypted anything, it is plaintext:
+            // encrypted here, since nothing else moves it (#493), then
+            // checked like everything else sent.
+            let user_main = if definition.audience == "user"
+                && let Some(main) = self.lane(&state.name).main()
+            {
+                let main = self.sealed_user_main(definition, &main, branch);
+                self.refuse_plaintext_main(definition, &main)?;
+                true
+            } else {
+                false
+            };
             self.refuse_stale(definition, rev, Some(branch))?;
             if login.is_none() {
                 login = Some(remote.me()?.login);
@@ -15277,12 +15290,7 @@ impl BranchManager {
             let pin = format!("{prefix}/pins/{rev}");
             let instance = format!("{prefix}/instances/{}", branch.slug);
             let mut refspecs = vec![format!("{pin}:{pin}"), format!("+{instance}:{instance}")];
-            if definition.audience == "user"
-                && let Some(main) = self.lane(&state.name).main()
-            {
-                // A per-user `main` merged while no remote was linked is
-                // plaintext: checked like everything else sent.
-                self.refuse_plaintext(definition, &main)?;
+            if user_main {
                 let main = format!("{prefix}/main");
                 refspecs.push(format!("+{main}:{main}"));
             }

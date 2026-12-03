@@ -642,6 +642,54 @@ impl BranchManager {
         Ok(lane.reseal(&rev, &audience.recipients, on, message)?.rev)
     }
 
+    /// A per-user tracker's `main`, about to ride a checkpoint's sync,
+    /// encrypted to its owner as they are now ([`Self::sealed_to_current`],
+    /// on `main`): its rev after. A `main` merged while no remote was
+    /// linked, or before newgit encrypted anything (#338), is plaintext,
+    /// and nothing else moves it, so without this every checkpoint would be
+    /// refused for a rev no capture touches (#493). The plaintext commits
+    /// are replaced, not carried: the encrypted history starts in their
+    /// place, and they stay on this machine, unsent, which is said. When it
+    /// cannot be encrypted, `main` stays as it was and the sync's refusal
+    /// ([`Self::refuse_plaintext_main`]) says why.
+    pub(super) fn sealed_user_main(
+        &self,
+        definition: &TrackerDefinition,
+        main: &str,
+        branch: &BranchInstance,
+    ) -> String {
+        if definition.audience != "user" || !definition.encrypted_to_audience() {
+            return main.to_owned();
+        }
+        let known = self.remote_has(&definition.name);
+        let plaintext = self
+            .unsent(definition, main, &known, None)
+            .ok()
+            .and_then(|unsent| unsent.plaintext);
+        let sealed = match self.sealed_to_current(
+            definition,
+            main,
+            Some(branch),
+            Branch::Main,
+            &format!("{}: `main`, encrypted to its audience", definition.name),
+        ) {
+            Ok(sealed) => sealed,
+            Err(error) => {
+                self.note_reseal_failure(&definition.name, error.to_string());
+                return main.to_owned();
+            }
+        };
+        if plaintext.is_some() && sealed != main {
+            eprintln!(
+                "  `{name}`: its `main` ({main}) held plaintext from before it was encrypted; \
+                 `main` is {sealed} now, the same content encrypted in a new history, and the \
+                 plaintext rev stays on this machine, never sent",
+                name = definition.name,
+            );
+        }
+        sealed
+    }
+
     /// Encrypt every shared tracker's `main` again, to its audience's
     /// members as the remote lists them now: what `members add` and
     /// `members remove` do. Each tracker's `main` is fetched from the remote
@@ -974,6 +1022,53 @@ impl BranchManager {
     /// tracker this machine encrypted whose definition now says otherwise
     /// is refused outright ([`Self::refuse_unsealing`]).
     pub(super) fn refuse_plaintext(&self, definition: &TrackerDefinition, rev: &str) -> Result<()> {
+        self.refuse_plaintext_saying(definition, rev, |found| {
+            format!(
+                "rev {rev} would send {found} in plaintext, so it is not sent; capture the \
+                 tracker again (`newgit checkpoint` or `newgit tracker capture {}`) to encrypt \
+                 it",
+                definition.name
+            )
+        })
+    }
+
+    /// [`Self::refuse_plaintext`] for a per-user tracker's `main`, which a
+    /// checkpoint's sync sends alongside the instance. A capture never
+    /// moves `main`, so the advice is what does: the checkpoint encrypting
+    /// it ([`Self::sealed_user_main`]) once it can, or a merge putting the
+    /// instance's encrypted rev in its place.
+    pub(super) fn refuse_plaintext_main(
+        &self,
+        definition: &TrackerDefinition,
+        main: &str,
+    ) -> Result<()> {
+        let why = self
+            .reseal_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&definition.name)
+            .cloned();
+        self.refuse_plaintext_saying(definition, main, |found| {
+            format!(
+                "its `main` ({main}) would send {found} in plaintext, so nothing of it is sent. \
+                 {}`newgit tracker merge {name}`, in an instance that binds it, makes that \
+                 instance's encrypted rev its `main` instead (capturing again does not: a \
+                 capture never moves `main`)",
+                match why {
+                    Some(why) => format!("It could not be encrypted: {why}. "),
+                    None => String::new(),
+                },
+                name = definition.name,
+            )
+        })
+    }
+
+    fn refuse_plaintext_saying(
+        &self,
+        definition: &TrackerDefinition,
+        rev: &str,
+        refusal: impl FnOnce(&str) -> String,
+    ) -> Result<()> {
         let known = self.remote_has(&definition.name);
         let lane = self.lane(&definition.name);
         if !definition.encrypted_to_audience() {
@@ -992,12 +1087,7 @@ impl BranchManager {
         };
         Err(NewgitError::Encryption {
             tracker: definition.name.clone(),
-            message: format!(
-                "rev {rev} would send {found} in plaintext, so it is not sent; capture the \
-                 tracker again (`newgit checkpoint` or `newgit tracker capture {}`) to encrypt \
-                 it",
-                definition.name
-            ),
+            message: refusal(&found),
         })
     }
 

@@ -1116,7 +1116,10 @@ tree on any machine. Cleanup drops unrooted pins and runs
 A checkpoint syncs a tracker by pushing its pin and the instance's branch
 (and, for a per-user tracker, its `main`) to that tracker's repo. A push
 sends only objects reachable from the refs pushed, so no other tracker's
-content can ride along. That checkpoint is the only way a per-user
+content can ride along. A per-user `main` holding plaintext (merged while
+no remote was linked, or before encryption) is encrypted by the checkpoint
+before it is sent, as a new history in its place; the plaintext rev stays on
+this machine, unsent ([#493]). That checkpoint is the only way a per-user
 tracker's `main` reaches the remote today: `tracker capture --from-store`
 and `tracker merge` move it locally only, and a tracker no instance binds
 cannot be pushed at all ([#224]).
@@ -1503,6 +1506,7 @@ leans on:
 [#464]: https://github.com/Spheroman/newgit/issues/464
 [#473]: https://github.com/Spheroman/newgit/issues/473
 [#474]: https://github.com/Spheroman/newgit/issues/474
+[#493]: https://github.com/Spheroman/newgit/issues/493
 [#501]: https://github.com/Spheroman/newgit/issues/501
 [#510]: https://github.com/Spheroman/newgit/issues/510
 [#511]: https://github.com/Spheroman/newgit/issues/511
