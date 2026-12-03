@@ -74,8 +74,10 @@ definition (`.newgit/trackers/root.toml`).
 - A spend kill switch: an hourly cron pauses the remote for everyone but
   its admins while the last 7 days' bill is over `SPEND_LIMIT_WEEKLY_USD`.
 - `newgit remote add`: a project as `<owner>/<name>`, one Artifacts repo per
-  tracker in Git, seeded with its history; branch `main`. `newgit remote show
-  [--json]` names the project and its members.
+  tracker in Git, seeded with its history; branch `main`. `--project
+  <you>/<name>` creates it as a bare name would, and `remote add --url
+  <other>` on a linked project moves it (*Moving a project between
+  remotes*). `newgit remote show [--json]` names the project and its members.
 - `newgit members add|remove <login>` (the owner, from a login) and
   `members list [--json]`.
 - `spawn` (starts root's fork in the background, nothing else), checkpoint
@@ -917,6 +919,44 @@ Undo stays as it is in v1, local only.
 
 ---
 
+## Moving a project between remotes
+
+`newgit remote add --url <other>` on a project linked to another remote moves
+it there ([#494]): to `newgit serve` from newgit.dev, to a dev remote and
+back. `[remote]` names the remote the project is linked to, not the one it is
+going to, so the move is careful not to act through it:
+
+- **It reads nothing from the old remote** and changes nothing there. A login
+  to the new one is all it needs. Creating the project there publishes the
+  project root's history, merged into `main` on this machine as an unlinked
+  project's first publication is, never through the old remote's `main`.
+- **`<owner>/<name>` that does not exist yet is created when the owner is
+  you,** as a bare name is. So the default, the key `[remote]` already names,
+  makes the same project on the new remote. Someone else's is refused,
+  saying which `--project` would make yours.
+- **`origin` and Git's credential config follow.** The project root's
+  `origin` is the new endpoint, and newgit's credential helper for the old
+  host leaves `.git/config` (a section written by hand stays).
+- **Instances registered on the old remote are registered nowhere.** Their
+  records' bindings and workspace tokens go, each workspace's `origin`
+  fetches the new endpoint through the login, and the next checkpoint
+  registers it on the new remote: the same retry an instance whose
+  registration failed takes.
+- **It says what it moved, and what it left.**
+
+> **Decision (loud, 2026-12-02): the old remote's checkpoints and per-user
+> trackers stay where they are.** The move carries what this machine has;
+> what only the old remote has (its checkpoints, instances and forks,
+> branches other than `main`, every member's per-user trackers, any of its
+> `main` not pulled here) stays on it, and `remote add` says so. Copying it
+> would need a login to the old remote, which the move must not need, and a
+> client can only copy what it may read: another member's per-user tracker
+> and private instance are not, so a client-side copy would be partial
+> without saying where. Nothing is lost by not copying: the old remote is
+> untouched, and `remote add --url <old>` moves back. A whole remote's move,
+> every project with everyone's state, is a server-side copy: for
+> newgit.dev, the cutover's ([#463] step 5).
+
 ## The GitHub webhook
 
 > On `newgit serve` (serve.md, decision 11) the same event lands through
@@ -1396,6 +1436,9 @@ Resolved loudly; each is reversible.
     the change onto `main`, with clients run locally and services
     optionally run in the preview, their exports rendered locally. A preview
     replaces where a tracker's resources run, never a role ([#229]).
+14. **Moving a project to another remote carries what this machine has,**
+    never what only the old remote has (*Moving a project between
+    remotes*).
 
 ## Open Questions
 
@@ -1503,6 +1546,7 @@ leans on:
 [#464]: https://github.com/Spheroman/newgit/issues/464
 [#473]: https://github.com/Spheroman/newgit/issues/473
 [#474]: https://github.com/Spheroman/newgit/issues/474
+[#494]: https://github.com/Spheroman/newgit/issues/494
 [#501]: https://github.com/Spheroman/newgit/issues/501
 [#510]: https://github.com/Spheroman/newgit/issues/510
 [#511]: https://github.com/Spheroman/newgit/issues/511

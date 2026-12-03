@@ -16,13 +16,17 @@ use newgit_core::{MetadataStore, NewgitError};
 #[derive(Debug, Subcommand)]
 pub enum RemoteCommand {
     /// Link this project to a newgit remote: create it there (or join it, if
-    /// it exists and you are a member) and write [remote] to config.toml
+    /// it exists and you are a member) and write [remote] to config.toml. On
+    /// a project linked to another remote, this moves it: what this machine
+    /// has goes to the new one, and the old one is not read or changed
     Add {
-        /// The remote (default: https://newgit.dev)
+        /// The remote (default: the one [remote] names, else
+        /// https://newgit.dev)
         #[arg(long)]
         url: Option<String>,
         /// The project on the remote: a name creates `<you>/<name>`, and
-        /// `<owner>/<name>` joins a project you are a member of (default:
+        /// `<owner>/<name>` joins a project you are a member of, or creates
+        /// it when the owner is you (default: [remote] project, else
         /// [project] name)
         #[arg(long)]
         project: Option<String>,
@@ -172,13 +176,17 @@ fn add(url: Option<String>, project: Option<String>, json: bool) -> Result<()> {
         );
     }
     let mut config = store.load_config()?;
+    // The remote this project is linked to now, if any. Linking it anywhere
+    // else moves it, and nothing here talks to this one again.
+    let previous = config.remote.clone();
     let url = url
-        .or_else(|| config.remote.as_ref().map(|section| section.url.clone()))
+        .or_else(|| previous.as_ref().map(|section| section.url.clone()))
         .unwrap_or_else(|| DEFAULT_REMOTE_URL.to_owned())
         .trim_end_matches('/')
         .to_owned();
-    // `owner/name` joins that project; a bare name (or none: this project's
-    // name) creates yours. An already-linked project is kept.
+    // `owner/name` joins that project, or creates it when the owner is you;
+    // a bare name (or none: this project's name) creates yours. An
+    // already-linked project is kept, on whichever remote it goes to.
     let wanted = project.or_else(|| config.remote_project().map(ToOwned::to_owned));
     let check = RemoteSection {
         url: url.clone(),
@@ -188,33 +196,50 @@ fn add(url: Option<String>, project: Option<String>, json: bool) -> Result<()> {
         bail!("{problem}");
     }
     let client = remote::login_remote(&url)?;
-
-    let (key, endpoint, created) = match wanted.clone().filter(|project| project.contains('/')) {
-        Some(key) => {
-            // Joining: a member sees it; anyone else is refused, with why.
-            let view = client.project(&key)?;
-            (view.key, view.endpoint, None)
+    // Creating publishes what the project root has, merged into `main` here:
+    // never through the remote it is linked to now, which may not be the
+    // one it is going to, or one you are logged in to.
+    let create = |name: &str| -> Result<(String, String, Option<_>)> {
+        if !newgit_core::config::is_remote_part(name) {
+            bail!(
+                "this project's name `{name}` cannot name repos on the remote: use \
+                 `--project <name>` with letters, digits, `_`, or `-`"
+            );
         }
-        None => {
-            let name = wanted.unwrap_or_else(|| config.project.name.clone());
-            if !newgit_core::config::is_remote_part(&name) {
-                bail!(
-                    "this project's name `{name}` cannot name repos on the remote: use \
-                     `--project <name>` with letters, digits, `_`, or `-`"
-                );
+        let manager = BranchManager::open(store.clone())?.without_remote();
+        match manager.create_on_remote(&client, name) {
+            Ok(published) => Ok((published.key, published.endpoint, Some(published.list))),
+            Err(NewgitError::Remote { status: 409, .. }) => {
+                let key = format!("{}/{name}", client.me()?.login);
+                let view = client.project(&key)?;
+                Ok((view.key, view.endpoint, None))
             }
-            let manager = BranchManager::open(store.clone())?;
-            match manager.create_on_remote(&client, &name) {
-                Ok(published) => (published.key, published.endpoint, Some(published.list)),
-                Err(NewgitError::Remote { status: 409, .. }) => {
-                    let key = format!("{}/{name}", client.me()?.login);
-                    let view = client.project(&key)?;
-                    (view.key, view.endpoint, None)
-                }
-                Err(error) => return Err(error.into()),
-            }
+            Err(error) => Err(error.into()),
         }
     };
+
+    let (key, endpoint, created) = match wanted.clone().filter(|project| project.contains('/')) {
+        Some(key) => match client.project(&key) {
+            // Joining: a member sees it; anyone else is refused, with why.
+            Ok(view) => (view.key, view.endpoint, None),
+            // Not there: yours is made, as a bare name would make it.
+            Err(NewgitError::Remote { status: 404, .. }) => {
+                let (owner, name) = key.split_once('/').unwrap_or_default();
+                let me = client.me()?.login;
+                if !owner.eq_ignore_ascii_case(&me) {
+                    bail!(
+                        "{url} has no project `{key}`, and only {owner} can create it: \
+                         `--project {name}` creates `{me}/{name}`"
+                    );
+                }
+                create(name)?
+            }
+            Err(error) => return Err(error.into()),
+        },
+        None => create(&wanted.unwrap_or_else(|| config.project.name.clone()))?,
+    };
+    let moved_from = previous
+        .filter(|old| old.url.trim_end_matches('/') != url || old.project.as_deref() != Some(&key));
 
     config.remote = Some(RemoteSection {
         url: url.clone(),
@@ -226,28 +251,78 @@ fn add(url: Option<String>, project: Option<String>, json: bool) -> Result<()> {
     // same name) has none of what this machine sent before.
     manager.forget_what_the_remote_has()?;
     manager.route_project_root()?;
+    let moved = match &moved_from {
+        Some(old) => Some(manager.moved_from(&old.url)?),
+        None => None,
+    };
 
     if json {
+        let moved_json = moved_from.as_ref().zip(moved.as_ref()).map(|(old, moved)| {
+            serde_json::json!({
+                "url": old.url, "project": old.project,
+                "instances": moved.instances, "warnings": moved.warnings,
+            })
+        });
         println!(
             "{}",
             serde_json::json!({
                 "url": url, "project": key, "endpoint": endpoint,
                 "created": created.is_some(), "main": created,
+                "moved_from": moved_json,
             })
         );
-    } else if let Some(list) = created {
+        return Ok(());
+    }
+    if let Some(list) = &created {
         println!("Created `{key}` on {url}, with one repo per tracker in Git");
-        for (tracker, commit) in &list {
+        for (tracker, commit) in list {
             println!("  {tracker:<12} {}", &commit[..commit.len().min(12)]);
         }
         println!("  branch main: those commits — it moves only through `newgit merge`");
         println!("  clone:       git clone {endpoint}");
+    } else {
+        println!("Linked to `{key}` on {url}");
+        println!("  clone: git clone {endpoint}");
+    }
+    if let Some((old, moved)) = moved_from.as_ref().zip(moved.as_ref()) {
+        let old_name = old.project.as_deref().unwrap_or("the project");
+        println!(
+            "  moved from `{old_name}` on {}, reading nothing from it and changing nothing there:",
+            old.url
+        );
+        if created.is_some() {
+            println!("    brought:    the project root's history, published above");
+        } else {
+            println!("    brought:    this machine's work, which reaches `{key}` as it syncs");
+        }
+        if !moved.instances.is_empty() {
+            println!(
+                "    instances:  {} — each registers here at its next checkpoint",
+                moved.instances.join(", ")
+            );
+        }
+        println!(
+            "    left there: what only {} has — its checkpoints, instances, and branches but \
+             `main`, every member's per-user trackers, and any of its `main` not pulled here",
+            old.url
+        );
+        if moved.credentials_removed {
+            println!(
+                "    origin:     {endpoint} (and {}'s credential helper is gone from .git/config)",
+                old.url
+            );
+        } else {
+            println!("    origin:     {endpoint}");
+        }
+        for warning in &moved.warnings {
+            println!("    warning:    {warning}");
+        }
+    }
+    if created.is_some() || moved_from.is_some() {
         println!(
             "  wrote [remote] to .newgit/config.toml — commit it so teammates use the same remote"
         );
     } else {
-        println!("Linked to `{key}` on {url}");
-        println!("  clone: git clone {endpoint}");
         println!("  wrote [remote] to .newgit/config.toml");
     }
     Ok(())

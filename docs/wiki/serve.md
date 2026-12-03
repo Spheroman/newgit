@@ -98,7 +98,9 @@ The rules are the same: who may read and merge each tracker, members, tokens,
 checkpoints, forks, tags, `newgit merge`, `clone`, and `spawn
 --from-checkpoint`. Policy is read from each tracker's `main`, as on newgit.dev.
 A project moves between them by `remote add --url`, and a CLI that works
-against one works against the other.
+against one works against the other. The move needs a login to the new
+remote only and carries what your machine has; checkpoints and per-user
+trackers that only the old remote has stay there, and `remote add` says so.
 
 What differs is the machinery, and it is the reason to run it:
 

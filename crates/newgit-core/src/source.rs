@@ -809,16 +809,7 @@ impl GitSource {
         urls: &[&str],
         helper: &str,
     ) -> Result<()> {
-        let mut hosts: Vec<String> = urls
-            .iter()
-            .filter_map(|url| {
-                let rest = url
-                    .strip_prefix("https://")
-                    .or_else(|| url.strip_prefix("http://"))?;
-                let scheme = &url[..url.len() - rest.len()];
-                Some(format!("{scheme}{}", rest.split('/').next()?))
-            })
-            .collect();
+        let mut hosts: Vec<String> = urls.iter().filter_map(|url| credential_host(url)).collect();
         hosts.sort();
         hosts.dedup();
         for host in hosts {
@@ -853,6 +844,40 @@ impl GitSource {
             config("useHttpPath", "true")?;
         }
         Ok(())
+    }
+
+    /// Undo [`Self::workspace_use_credential_helper`] for `url`'s host: its
+    /// `credential.<host>` section, when every helper in it is newgit's (or
+    /// the empty entry newgit writes first). A section someone wrote by hand
+    /// is left alone. Whether one was removed.
+    pub fn workspace_forget_credential_helper(workspace: &Utf8Path, url: &str) -> Result<bool> {
+        let Some(host) = credential_host(url) else {
+            return Ok(false);
+        };
+        let section = format!("credential.{host}");
+        let Ok(helpers) = run_git(&[
+            "-C",
+            workspace.as_str(),
+            "config",
+            "--get-all",
+            &format!("{section}.helper"),
+        ]) else {
+            return Ok(false);
+        };
+        let newgits = helpers.lines().all(|helper| {
+            helper.is_empty() || (helper.starts_with('!') && helper.ends_with(" credential"))
+        });
+        if !newgits {
+            return Ok(false);
+        }
+        run_git(&[
+            "-C",
+            workspace.as_str(),
+            "config",
+            "--remove-section",
+            &section,
+        ])?;
+        Ok(true)
     }
 
     /// Live HEAD of a workspace clone, short form.
@@ -2365,6 +2390,16 @@ pub fn auth_env(auth: Option<&str>) -> Vec<(String, String)> {
         return Vec::new();
     };
     config_env(&[("http.extraHeader", header), ("credential.helper", "")])
+}
+
+/// The `scheme://host[:port]` Git keys credential config on, for an http(s)
+/// URL; `None` for anything else (a local path needs no password).
+fn credential_host(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let scheme = &url[..url.len() - rest.len()];
+    Some(format!("{scheme}{}", rest.split('/').next()?))
 }
 
 fn run_git(args: &[&str]) -> Result<String> {
