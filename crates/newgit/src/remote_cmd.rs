@@ -246,6 +246,7 @@ fn add(url: Option<String>, project: Option<String>, json: bool) -> Result<()> {
         project: Some(key.clone()),
     });
     store.write_config(&config)?;
+    remote::record_reported_endpoint(&store.paths().project_root, &url, &key, &endpoint)?;
     let manager = BranchManager::open(store.clone())?;
     // A project linked again (another remote, or one made again under the
     // same name) has none of what this machine sent before.
@@ -449,6 +450,7 @@ fn link_project(store: &MetadataStore, url: &str, view: &remote::ProjectView) ->
         project: Some(view.key.clone()),
     });
     store.write_config(&config)?;
+    remote::record_reported_endpoint(&store.paths().project_root, url, &view.key, &view.endpoint)?;
     BranchManager::open(store.clone())?.route_project_root()?;
     Ok(())
 }
@@ -1288,35 +1290,63 @@ pub fn credential(operation: &str) -> Result<()> {
     // set) only the endpoint can be answered: its password is the same for
     // every project. An Artifacts password is per repo, so there, not
     // answering lets Git fall through to other helpers.
-    let remote_host = url
-        .split("://")
-        .nth(1)
-        .unwrap_or_default()
-        .split('/')
-        .next()
-        .unwrap_or_default()
-        .to_owned();
-    // Only ever for the host of the remote this project is linked to: a
-    // helper Git still has for another host (a project that moved, and
-    // config something left behind) is never answered, so no remote's
-    // credentials reach another.
-    let on_remote_host = fields.get("host").is_some_and(|host| *host == remote_host)
-        && fields
-            .get("protocol")
-            .is_none_or(|protocol| url.starts_with(&format!("{protocol}://")));
-    if !on_remote_host {
+    // Only ever for the remote this project is linked to, at a URL that
+    // remote named: its own, the endpoint it reported when linked here, or
+    // the endpoint it gave this workspace's instance (behind a proxy, each
+    // may name another host). A helper Git still has for any other host (a
+    // project that moved, and config something left behind) is never
+    // answered, so no remote's credentials reach another.
+    let context = MetadataStore::discover(&cwd).ok();
+    let project = context
+        .as_ref()
+        .and_then(|context| context.store.load_config().ok())
+        .and_then(|config| config.remote)
+        .and_then(|section| section.project);
+    let link = project
+        .as_ref()
+        .zip(context.as_ref())
+        .map(|(project, context)| {
+            remote::RemoteLink::http(project, &url).reporting(remote::reported_endpoint(
+                &context.store.paths().project_root,
+                &url,
+                project,
+            ))
+        });
+    // This workspace's instance and where it is registered, if anywhere.
+    let instance = context.as_ref().and_then(|context| {
+        let name = context.current_branch.as_ref()?;
+        context.store.find_branch(name).ok()
+    });
+    let binding = instance
+        .as_ref()
+        .and_then(|instance| instance.remote.as_ref());
+    let own = match &link {
+        Some(link) => link.own_urls(binding),
+        None => vec![url.clone()],
+    };
+    let asked = format!(
+        "{}://{}",
+        fields.get("protocol").map_or("https", String::as_str),
+        fields.get("host").map_or("", String::as_str)
+    );
+    if !own
+        .iter()
+        .filter_map(|own| newgit_core::source::credential_host(own))
+        .any(|host| host == asked)
+    {
         return Ok(());
     }
     // A workspace's own token goes only to the project its instance is
-    // registered on, on this remote; anything else answers as the login.
-    let workspace = match project_remote()
-        .ok()
-        .flatten()
-        .and_then(|section| section.project)
-    {
-        Some(project) => remote::enclosing_workspace_token(&cwd, &url, &project)?,
+    // registered on, on this remote. An instance registered somewhere has
+    // its own token or nothing: never the login, which can do far more. One
+    // registered nowhere (moved here, not registered yet) acts as the login.
+    let workspace = match &project {
+        Some(project) => remote::enclosing_workspace_token(&cwd, &url, project)?,
         None => None,
     };
+    if workspace.is_none() && binding.is_some() {
+        return Ok(());
+    }
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     let endpoint_path = matches!(parts.as_slice(), [owner, project] if project.ends_with(".git") && !owner.contains('.'));
     if endpoint_path || path.is_empty() {

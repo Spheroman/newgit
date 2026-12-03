@@ -19,7 +19,10 @@
   nothing that could be sent and the binding for the next run, and `remote
   add` exits non-zero saying so. A binding records the URL it was made
   under, which is what says which remote it is on: behind a proxy the
-  endpoint a remote reports need not match.
+  endpoint a remote reports need not match. A binding from before this
+  release is on the remote if its endpoint is `<url>/<project>.git` or the
+  endpoint that remote reported when `remote add` last linked it here, so
+  an instance made behind a proxy stays where it is.
 
   A workspace token is sent only while the instance's own binding is on
   the remote `[remote]` names and that remote minted the token (its URL is
@@ -31,12 +34,19 @@
   there they are stamped when first used; an instance bound elsewhere or
   nowhere loses its token at the next `remote add`. `start` restores an
   evicted token on the same terms. `newgit credential` answers only the
-  linked remote's host, so a helper left behind for the old host gets
-  nothing (nor does an Artifacts URL on the Worker's own host, which
-  nothing of newgit's used).
+  linked remote, at the hosts it named (its URL, and the endpoints it
+  reported, which behind a proxy are other hosts), so a helper left behind
+  for the old host gets nothing (nor does an Artifacts URL on the Worker's
+  own host, which nothing of newgit's used). Inside a registered
+  instance's workspace it answers that instance's token or nothing, never
+  the login. An instance bound to the linked remote with no token (a move
+  back over a move cut short) takes itself back for a new token at its
+  next checkpoint.
 
   Only what newgit wrote leaves `.git/config`: its helper, the one empty
-  entry before it, and `useHttpPath` where newgit recorded setting it. A
+  entry before it, and `useHttpPath` where newgit recorded setting it,
+  all at once through `config.lock`, so a failure part way never loses a
+  helper written by hand. A
   `useHttpPath` newgit set before this release stays, since newgit cannot
   tell it from one a person set. Moving back takes the same instance back:
   `newgit serve` lets its owner `adopt` it with a new token and revokes the

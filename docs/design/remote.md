@@ -429,10 +429,19 @@ Git calls `newgit credential get`, and for the endpoint
 workspace's own inside a workspace, the login outside one. Nothing else in a workspace talks to
 Artifacts with plain Git.
 
-It answers only the protocol and host of the remote the project is linked
-to now, and nothing for any other: a helper Git still has for another host
-(left behind by a move that did not finish) gets no password, so no
-remote's credentials reach another.
+It answers only the remote the project is linked to now, at a protocol
+and host that remote named: its URL's, the endpoint's it reported when the
+project was linked here (`remote add`, `clone`, `init` joining, kept in
+`.newgit/local/remote-endpoint.toml`), and, inside a workspace, the
+endpoint's it gave that instance, while the instance is registered there.
+Behind a TLS proxy, or with serve's `--url` set to another name than
+clients use, those are different hosts, and each is this remote's. Nothing
+is answered for any other: a helper Git still has for another host (left
+behind by a move that did not finish) gets no password, so no remote's
+credentials reach another. Inside the workspace of a registered instance
+the answer is that instance's own token or nothing, never the login, which
+can do far more; an instance registered nowhere yet (one just moved here)
+acts as the login until its next checkpoint registers it.
 
 newgit's own Artifacts traffic (seeding, checkpoint pushes, merges,
 `clone`, `spawn --from-checkpoint`) does not go through the helper. For
@@ -955,15 +964,23 @@ going to, so the move is careful not to act through it:
   helper or empty entry written by hand stays, and so does a `useHttpPath`
   that was there first. One newgit set before it recorded that stays too:
   newgit cannot tell it from a person's, and with no helper beside it, it
-  asks nothing of anyone.
+  asks nothing of anyone. The rewrite is all or nothing, as Git writes its
+  config: the edits go to a copy, which replaces the file through
+  `config.lock` (refused while another Git holds it) only if the file is
+  still what was read. A step that fails part way leaves the file as it
+  was, so a helper written by hand is never lost. Every host the linked
+  remote named (as `newgit credential` answers them) keeps its config.
 - **Which remote a binding is on is the URL it was made under.** A binding
   records the remote's URL as `[remote]` named it at registration
   (`url`), beside the endpoint the remote reported. The endpoint is not the
   test: behind a TLS proxy, or with `localhost` for `127.0.0.1`, a remote
   names its endpoints otherwise than its URL. A binding from before newgit
   recorded the URL is on a remote only if its endpoint is exactly
-  `<url>/<project>.git`; one made behind such a proxy is taken for another
-  remote's, never guessed at.
+  `<url>/<project>.git`, or the endpoint that remote reported for the
+  project when it was last linked here (recorded on this machine, never
+  committed, so only the remote's own word says it). So `remote add` after
+  upgrading keeps an instance made behind a proxy where it is. Anything
+  else is taken for another remote's, never guessed at.
 - **Instances bound anywhere else are registered nowhere.** Judged from each
   instance's binding, never from what `[remote]` said before, so running
   `remote add` again finishes a move that was interrupted, and `remote
@@ -990,7 +1007,11 @@ going to, so the move is careful not to act through it:
   with no `remote add` on this machine sends nothing to the remote it names
   now. That covers a teammate's commit, an edit by hand, or a `checkout` or
   `undo` restoring an older config. `newgit credential` also answers only
-  the linked remote's protocol and host.
+  the linked remote's protocols and hosts. The token is read only after
+  the binding and who minted it say it may be sent, and both are read
+  again after it: registration elsewhere writes who minted the token, then
+  the token, then the binding, so a token read in the middle of that is
+  never taken for the one the checks were about.
 - **A token from before newgit recorded its URL is never trusted on its
   own.** Every instance on a machine at upgrade has one. It is used only
   where the instance's binding is on the linked remote, since registration
@@ -1011,10 +1032,17 @@ going to, so the move is careful not to act through it:
   instead: serve hands
   its owner the instance as it was (the same login, agent, and privacy)
   with a new token and revokes the tokens minted for it before; anyone
-  else, or the name alone, is still refused. The Worker does not know
-  `adopt` and still refuses, so on newgit.dev a moved-back instance does not
-  sync until it is respawned; nothing new is built on the Worker, which
-  0.12.0 deletes.
+  else, or the name alone, is still refused. A record from before newgit
+  recorded the URL is matched as a binding is, by the endpoint the remote
+  reported. If nothing matches, the checkpoint says why and what to do:
+  run `remote add` again if it has not run since the upgrade, or spawn the
+  work under another name. An instance bound to the linked remote without
+  a token of its own (a move back over a move cut short, which took the token and
+  left the binding) asks to `adopt` itself too, for a token scoped to it,
+  rather than going on as the login. The Worker does not know `adopt` and
+  still refuses, so on newgit.dev a moved-back instance does not sync until
+  it is respawned; nothing new is built on the Worker, which 0.12.0
+  deletes.
 - **It says what it moved, and what it left.**
 
 > **Decision (loud, 2026-12-02): the old remote's checkpoints and per-user

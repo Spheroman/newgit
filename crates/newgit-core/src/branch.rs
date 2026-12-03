@@ -117,15 +117,20 @@ pub struct RemoteBinding {
 impl RemoteBinding {
     /// Whether this is a binding to `project` on the remote at `url`, as
     /// this client names that remote. A binding from before newgit
-    /// recorded its URL is judged by its endpoint, which is then
-    /// `<url>/<project>.git` exactly; one made behind a proxy that named it
-    /// otherwise is taken for another remote's, never guessed at.
-    pub fn is_on(&self, url: &str, project: &str) -> bool {
+    /// recorded its URL is judged by its endpoint: `<url>/<project>.git`
+    /// exactly, or `reported`, the endpoint that remote itself named for
+    /// `project` when `remote add` linked it here (behind a proxy the two
+    /// differ). Anything else is taken for another remote's, never guessed
+    /// at.
+    pub fn is_on(&self, url: &str, project: &str, reported: Option<&str>) -> bool {
         let url = url.trim_end_matches('/');
         self.project == project
             && match &self.url {
                 Some(made_under) => made_under.trim_end_matches('/') == url,
-                None => self.endpoint == format!("{url}/{project}.git"),
+                None => {
+                    self.endpoint == format!("{url}/{project}.git")
+                        || reported.is_some_and(|reported| self.endpoint == reported)
+                }
             }
     }
 }

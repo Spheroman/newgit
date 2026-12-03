@@ -1924,7 +1924,13 @@ impl BranchManager {
             .as_ref()
             .zip(config.remote_project())
             .filter(|_| unlinked.is_none())
-            .map(|(section, project)| RemoteLink::http(project, &section.url));
+            .map(|(section, project)| {
+                RemoteLink::http(project, &section.url).reporting(crate::remote::reported_endpoint(
+                    &store.paths().project_root,
+                    &section.url,
+                    project,
+                ))
+            });
         Ok(Self {
             store,
             installs,
@@ -4460,38 +4466,81 @@ impl BranchManager {
         let Some(link) = &self.remote else {
             return Ok(());
         };
+        // Bound here, yet with no token of this remote's (a move back over
+        // a move cut short, which took the token and left the binding):
+        // registered again, taking back the same instance for a token
+        // scoped to it, rather than going on as the login.
+        let mut tokenless = false;
         if let Some(bound) = &branch.remote {
-            if bound.is_on(&link.url, &link.project) {
-                return Ok(());
+            if link.holds(bound) {
+                if !branch.workspace_path.join(".git").is_dir()
+                    || crate::remote::workspace_has_token_from(&branch.workspace_path, &link.url)?
+                {
+                    return Ok(());
+                }
+                tokenless = true;
+            } else {
+                // `[remote]` names another remote than the one this instance is
+                // registered on (a teammate's commit, an edit, a `checkout` of
+                // an older config): nothing of it, its token least of all, goes
+                // to either until `remote add` moves it.
+                return Err(NewgitError::Unsupported(format!(
+                    "`{}` is registered on {}, but [remote] names {}/{}: run `newgit remote \
+                     add` in the project's store to move it there",
+                    branch.name,
+                    bound.url.as_deref().unwrap_or(&bound.endpoint),
+                    link.url.trim_end_matches('/'),
+                    link.project
+                )));
             }
-            // `[remote]` names another remote than the one this instance is
-            // registered on (a teammate's commit, an edit, a `checkout` of
-            // an older config): nothing of it, its token least of all, goes
-            // to either until `remote add` moves it.
-            return Err(NewgitError::Unsupported(format!(
-                "`{}` is registered on {}, but [remote] names {}/{}: run `newgit remote add` \
-                 in the project's store to move it there",
-                branch.name,
-                bound.url.as_deref().unwrap_or(&bound.endpoint),
-                link.url.trim_end_matches('/'),
-                link.project
-            )));
         }
         // Registered there before the project moved away and back: the
         // instance there is this one, taken back rather than refused. Judged
-        // by the URL it was registered under, as `[remote]` names it, not by
-        // the endpoint that remote reported (behind a proxy, the two differ).
-        let adopt = branch
-            .moved_off
-            .iter()
-            .any(|left| left.is_on(&link.url, &link.project));
-        let registered = link.connect(Acting::Login)?.register_instance(
+        // by the URL it was registered under, as `[remote]` names it, or for
+        // a record from before that, by the endpoint the remote reported
+        // (the same test as a binding's, `RemoteLink::holds`).
+        let adopt = tokenless || branch.moved_off.iter().any(|left| link.holds(left));
+        let registered = match link.connect(Acting::Login)?.register_instance(
             &link.project,
             &branch.slug,
             &branch.source_rev,
             branch.private,
             adopt,
-        )?;
+        ) {
+            Ok(registered) => registered,
+            // Taken, and nothing recorded here says it is this instance:
+            // one registered before newgit recorded the URL, at an endpoint
+            // the remote no longer names, is never guessed to be it.
+            Err(NewgitError::Remote { status: 409, .. })
+                if !adopt
+                    && branch
+                        .moved_off
+                        .iter()
+                        .any(|left| left.project == link.project && left.url.is_none()) =>
+            {
+                let was: Vec<&str> = branch
+                    .moved_off
+                    .iter()
+                    .filter(|left| left.project == link.project && left.url.is_none())
+                    .map(|left| left.endpoint.as_str())
+                    .collect();
+                return Err(NewgitError::Unsupported(format!(
+                    "`{name}` is already registered on {url} in {project}, and nothing here says \
+                     it is this instance: this machine registered it before newgit recorded \
+                     remotes' URLs, at {was}, and {url} names the project's endpoint otherwise \
+                     now ({endpoint}, or what it reported when last linked here). If `newgit \
+                     remote add --url {url}` has not run in the project's store since, run it: \
+                     it records the endpoint {url} names, and takes the instance back if that \
+                     is {was}. Otherwise spawn this work again under another name",
+                    name = branch.name,
+                    url = link.url.trim_end_matches('/'),
+                    project = link.project,
+                    was = was.join(", "),
+                    endpoint = link.endpoint(),
+                )));
+            }
+            Err(error) => return Err(error),
+        };
         // Never assume it: a remote that does not know private instances
         // registers a public one. Stopping here keeps every sync of this
         // instance from running, so nothing of it leaves.
@@ -4508,9 +4557,7 @@ impl BranchManager {
             endpoint: registered.endpoint.clone(),
             url: Some(link.url.trim_end_matches('/').to_owned()),
         });
-        branch
-            .moved_off
-            .retain(|left| !left.is_on(&link.url, &link.project));
+        branch.moved_off.retain(|left| !link.holds(left));
         branch.updated_at = Utc::now();
         self.store.save_branch_record(branch)?;
         // `origin` now fetches the endpoint, and Git asks newgit for the

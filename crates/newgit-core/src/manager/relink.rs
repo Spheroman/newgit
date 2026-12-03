@@ -72,13 +72,15 @@ impl BranchManager {
             return Ok(relinked);
         };
         let helper = format!("!{} credential", sh_quote(&newgit_program()));
+        let own: Vec<String> = link.own_urls(None);
+        let own: Vec<&str> = own.iter().map(String::as_str).collect();
         relinked.credentials_removed = GitSource::workspace_forget_credential_helpers(
             &self.store.paths().project_root,
-            Some(&link.url),
+            &own,
             &helper,
         )?;
         for found in self.store.load_branches()? {
-            match self.forget_for(&found.name, &link.url, &link.project, endpoint, &helper) {
+            match self.forget_for(&found.name, endpoint, &helper) {
                 Ok(Some(old)) => relinked.instances.push((found.name.clone(), old)),
                 Ok(None) => {}
                 Err(error) => relinked.warnings.push(format!(
@@ -96,19 +98,20 @@ impl BranchManager {
 
     /// [`Self::forget_other_remotes`] for one instance: the endpoint it was
     /// bound to, when that was another remote's.
-    fn forget_for(
-        &self,
-        name: &str,
-        url: &str,
-        project: &str,
-        endpoint: &str,
-        helper: &str,
-    ) -> Result<Option<String>> {
+    fn forget_for(&self, name: &str, endpoint: &str, helper: &str) -> Result<Option<String>> {
+        let Some(link) = &self.remote else {
+            return Ok(None);
+        };
+        let url = link.url.as_str();
         let (_lock, mut branch) = self.locked_branch(name)?;
         let here = branch
             .remote
             .as_ref()
-            .is_some_and(|remote| remote.is_on(url, project));
+            .is_some_and(|remote| link.holds(remote));
+        // Every URL this remote named for this instance: Git's config for
+        // their hosts stays, whatever proxy stands between them.
+        let own = link.own_urls(branch.remote.as_ref());
+        let own: Vec<&str> = own.iter().map(String::as_str).collect();
         let stale = branch.remote.is_some() && !here;
         let workspace = branch.workspace_path.clone();
         let evicted = self.evict_state_dir(&branch);
@@ -146,21 +149,24 @@ impl BranchManager {
         // Git's config next: a workspace whose config cannot be changed (a
         // `config.lock` held) keeps its binding, for the next run.
         if workspace.join(".git").is_dir() {
-            GitSource::workspace_forget_credential_helpers(&workspace, Some(url), helper)?;
+            GitSource::workspace_forget_credential_helpers(&workspace, &own, helper)?;
             if stale {
                 let unbound = BranchInstance {
                     remote: None,
                     ..branch.clone()
                 };
+                // `origin` fetches the store's, `<url>/<project>.git`, until
+                // the instance registers; the endpoint the remote reported
+                // is where it goes then.
                 self.ensure_workspace_push(&unbound)?;
-                GitSource::workspace_use_credential_helper(&workspace, &[endpoint], helper)?;
+                GitSource::workspace_use_credential_helper(
+                    &workspace,
+                    &[&link.endpoint(), endpoint],
+                    helper,
+                )?;
             }
         }
-        GitSource::config_file_forget_credential_helpers(
-            &evicted.join("config"),
-            Some(url),
-            helper,
-        )?;
+        GitSource::config_file_forget_credential_helpers(&evicted.join("config"), &own, helper)?;
 
         if !stale {
             return Ok(None);

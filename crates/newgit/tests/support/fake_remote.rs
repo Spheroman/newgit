@@ -19,6 +19,24 @@ fn fake_token(id: &str) -> String {
     format!("ngt_{encoded}.sig")
 }
 
+/// Git's `Authorization: Basic` value for `user:password`: standard
+/// base64, padded.
+fn basic_auth(user: &str, password: &str) -> String {
+    let url_safe = base64_url(format!("{user}:{password}").as_bytes());
+    let mut standard: String = url_safe
+        .chars()
+        .map(|c| match c {
+            '-' => '+',
+            '_' => '/',
+            c => c,
+        })
+        .collect();
+    while !standard.len().is_multiple_of(4) {
+        standard.push('=');
+    }
+    format!("Basic {standard}")
+}
+
 fn base64_url(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::new();
@@ -109,6 +127,10 @@ struct State {
     token_label: String,
     /// How many instance tokens this remote has minted.
     minted: usize,
+    /// Answer Git only for a password this remote issued (the login, or an
+    /// instance token it minted), as a real remote checks it; otherwise
+    /// any password will do.
+    git_needs_a_token: bool,
 }
 
 /// A tracker's definition as the remote reads it, from `access`'s `main`:
@@ -237,7 +259,7 @@ impl FakeRemote {
                         &thread_state,
                         &thread_repos,
                         &path,
-                        basic,
+                        basic.then_some(token.as_str()),
                         &git_protocol,
                         gzipped,
                         &body,
@@ -282,7 +304,7 @@ fn git_endpoint(
     state: &Mutex<State>,
     repos: &Utf8Path,
     path: &str,
-    basic: bool,
+    basic: Option<&str>,
     protocol: &str,
     gzipped: bool,
     body: &[u8],
@@ -296,7 +318,14 @@ fn git_endpoint(
         reply.extend_from_slice(content);
         reply
     };
-    if !basic {
+    let issued = |header: &str| {
+        let state = state.lock().expect("state");
+        !state.git_needs_a_token
+            || std::iter::once(fake_token(LOGIN_TOKEN_ID))
+                .chain(state.instance_tokens.keys().cloned())
+                .any(|token| basic_auth("x", &token) == header)
+    };
+    if !basic.is_some_and(issued) {
         return respond(401, "www-authenticate: Basic realm=\"newgit\"\r\n", b"");
     }
     let (project, service) = path

@@ -1123,7 +1123,7 @@ impl BranchManager {
             &self.remote,
             &branch.remote,
             std::fs::read_to_string(state.join("token")),
-        ) && bound.is_on(&link.url, &link.project)
+        ) && link.holds(bound)
             && std::fs::read_to_string(state.join("token-url")).map_or_else(
                 |error| error.kind() == std::io::ErrorKind::NotFound,
                 |minted_by| {
@@ -1180,9 +1180,14 @@ impl BranchManager {
         )?);
         // The saved config may name a remote the project has since moved
         // off: Git never asks newgit for a password to that one.
+        let own = self
+            .remote
+            .as_ref()
+            .map(|link| link.own_urls(branch.remote.as_ref()))
+            .unwrap_or_default();
         GitSource::workspace_forget_credential_helpers(
             &workspace,
-            self.remote.as_ref().map(|link| link.url.as_str()),
+            &own.iter().map(String::as_str).collect::<Vec<_>>(),
             &format!("!{} credential", sh_quote(&newgit_program())),
         )?;
         crate::evict::pause_point("restore-after-git");

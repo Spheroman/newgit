@@ -890,3 +890,465 @@ fn forgetting_a_host_keeps_what_a_person_wrote_for_it() {
         "{local}"
     );
 }
+
+/// `newgit` with the fixture's environment and `extra` on top.
+fn newgit_with(
+    fixture: &Fixture,
+    dir: &Utf8Path,
+    args: &[&str],
+    extra: &[(&str, String)],
+) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_newgit"));
+    command
+        .current_dir(dir.as_str())
+        .args(args)
+        .env("HOME", fixture.temp.join("home").as_str())
+        .env(
+            "NEWGIT_KEYS_URL",
+            format!("file://{}", fixture.temp.join("published-keys")),
+        )
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com");
+    for (key, value) in extra {
+        command.env(key, value);
+    }
+    command.output().expect("newgit runs")
+}
+
+/// `git fetch origin` in `dir`, as an agent runs it: Git asks whatever
+/// credential config `dir` has (newgit's, with the fixture's login), and
+/// never prompts.
+fn fetches(fixture: &Fixture, dir: &Utf8Path) {
+    let output = Command::new("git")
+        .current_dir(dir.as_str())
+        .args(["fetch", "-q", "origin"])
+        .env("HOME", fixture.temp.join("home").as_str())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "/usr/bin/false")
+        .env("SSH_ASKPASS", "/usr/bin/false")
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git fetch in {dir} failed: {}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        git_config(dir)
+    );
+}
+
+/// Make `instance`'s binding and token ones from before newgit recorded
+/// the remote's URL: every instance on a machine at upgrade has them.
+fn from_before_urls(fixture: &Fixture, workspace: &Utf8Path, instance: &str) {
+    let path = fixture
+        .store
+        .join(format!(".newgit/branches/{instance}.toml"));
+    let text = std::fs::read_to_string(&path).expect("record");
+    let kept: String = text
+        .lines()
+        .filter(|line| !line.starts_with("url = "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_ne!(kept, text, "the binding recorded its URL");
+    std::fs::write(&path, kept).expect("write");
+    forget_who_minted(workspace);
+}
+
+/// Behind a proxy (the remote names its endpoints `localhost` for a
+/// `127.0.0.1` URL), Git in a moved workspace gets a password the remote
+/// takes: the login before the instance registers, its own token after.
+/// Running `remote add` again keeps that.
+#[test]
+fn behind_a_proxy_git_gets_a_password_and_remote_add_keeps_it() {
+    let (_guard, temp) = tempdir();
+    let fixture = setup(&temp);
+    fixture.ok(&fixture.store, &["spawn", "feature-a"]);
+    let workspace = workspace_of(&fixture, "feature-a");
+    let other = second_remote(&fixture);
+    let named = other.url.replace("127.0.0.1", "localhost");
+    {
+        let mut state = other.state.lock().expect("state");
+        state.base = named.clone();
+        state.git_needs_a_token = true;
+    }
+    fixture.ok(&fixture.store, &["remote", "add", "--url", &other.url]);
+    fetches(&fixture, &workspace);
+    fetches(&fixture, &fixture.store);
+
+    std::fs::write(workspace.join("NOTES.md"), "moved\n").expect("write");
+    fixture.ok(&workspace, &["checkpoint"]);
+    assert!(
+        git_config(&workspace).contains(&format!("remote.origin.url={named}/jack/store.git")),
+        "{}",
+        git_config(&workspace)
+    );
+    let token = read_token(&workspace);
+    assert_eq!(git_fill(&fixture, &workspace, &named), token);
+    fetches(&fixture, &workspace);
+
+    fixture.ok(&fixture.store, &["remote", "add", "--url", &other.url]);
+    assert_eq!(git_fill(&fixture, &workspace, &named), token);
+    fetches(&fixture, &workspace);
+    fetches(&fixture, &fixture.store);
+    assert_eq!(git_fill(&fixture, &workspace, &fixture.remote.url), "");
+}
+
+/// A binding from before newgit recorded the URL, made behind a proxy (its
+/// endpoint is not `<url>/<project>.git`), is still on that remote: the
+/// endpoint the remote itself reports says so. `remote add` keeps it and
+/// its token, and its checkpoints sync as before.
+#[test]
+fn a_binding_from_before_urls_behind_a_proxy_stays_where_it_is() {
+    let (_guard, temp) = tempdir();
+    let fixture = setup(&temp);
+    let named = fixture.remote.url.replace("127.0.0.1", "localhost");
+    fixture.remote.state.lock().expect("state").base = named.clone();
+    fixture.ok(&fixture.store, &["spawn", "feature-a"]);
+    let workspace = workspace_of(&fixture, "feature-a");
+    let token = read_token(&workspace);
+    from_before_urls(&fixture, &workspace, "feature-a");
+
+    fixture.ok(
+        &fixture.store,
+        &["remote", "add", "--url", &fixture.remote.url],
+    );
+    let bound = record(&fixture, "feature-a");
+    assert!(!bound.contains("moved_off"), "{bound}");
+    assert!(
+        bound.contains(&format!("endpoint = \"{named}/jack/store.git\"")),
+        "{bound}"
+    );
+    assert_eq!(read_token(&workspace), token);
+
+    let asked = fixture.remote.requests().len();
+    std::fs::write(workspace.join("NOTES.md"), "edited\n").expect("write");
+    fixture.ok(&workspace, &["checkpoint"]);
+    assert!(
+        !fixture.remote.requests()[asked..].iter().any(
+            |(method, path, _)| method == "POST" && path == "/v1/projects/jack/store/instances"
+        ),
+        "{:?}",
+        &fixture.remote.requests()[asked..]
+    );
+    assert!(tokens_sent(&fixture.remote, asked).contains(&token));
+}
+
+/// Moving away and back with a binding from before newgit recorded the
+/// URL, made behind a proxy: the endpoint the remote reports says the
+/// instance there is this one, so it is taken back, not refused.
+#[test]
+fn moving_back_takes_back_an_instance_bound_before_urls_behind_a_proxy() {
+    let (_guard, temp) = tempdir();
+    let fixture = setup(&temp);
+    let named = fixture.remote.url.replace("127.0.0.1", "localhost");
+    fixture.remote.state.lock().expect("state").base = named.clone();
+    fixture.ok(&fixture.store, &["spawn", "feature-a"]);
+    let workspace = workspace_of(&fixture, "feature-a");
+    let first_token = read_token(&workspace);
+    from_before_urls(&fixture, &workspace, "feature-a");
+    let other = second_remote(&fixture);
+    fixture.ok(&fixture.store, &["remote", "add", "--url", &other.url]);
+    registers_with_its_own_token(&fixture, &workspace, &other, &first_token);
+
+    log_in_to(&fixture, &[&fixture.remote.url, &other.url]);
+    fixture.ok(
+        &fixture.store,
+        &["remote", "add", "--url", &fixture.remote.url],
+    );
+    std::fs::write(workspace.join("NOTES.md"), "back\n").expect("write");
+    let checkpoint = fixture.newgit(&workspace, &["checkpoint"]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&checkpoint.stdout),
+        String::from_utf8_lossy(&checkpoint.stderr)
+    );
+    assert!(checkpoint.status.success(), "{said}");
+    assert!(!said.contains("already exists"), "{said}");
+    let bound = record(&fixture, "feature-a");
+    let (now, _) = bound.split_once("[[moved_off]]").unwrap_or((&bound, ""));
+    assert!(
+        now.contains(&format!("endpoint = \"{named}/jack/store.git\"")),
+        "{bound}"
+    );
+}
+
+/// The same, but the remote has since come to name its endpoint
+/// otherwise: nothing says the instance there is this one, so it is not
+/// taken, and the checkpoint says what to do.
+#[test]
+fn an_instance_nothing_says_is_this_one_is_not_taken_and_says_what_to_do() {
+    let (_guard, temp) = tempdir();
+    let fixture = setup(&temp);
+    let named = fixture.remote.url.replace("127.0.0.1", "localhost");
+    fixture.remote.state.lock().expect("state").base = named;
+    fixture.ok(&fixture.store, &["spawn", "feature-a"]);
+    let workspace = workspace_of(&fixture, "feature-a");
+    let first_token = read_token(&workspace);
+    from_before_urls(&fixture, &workspace, "feature-a");
+    let other = second_remote(&fixture);
+    fixture.ok(&fixture.store, &["remote", "add", "--url", &other.url]);
+    registers_with_its_own_token(&fixture, &workspace, &other, &first_token);
+
+    fixture.remote.state.lock().expect("state").base = "http://renamed.test".to_owned();
+    log_in_to(&fixture, &[&fixture.remote.url, &other.url]);
+    fixture.ok(
+        &fixture.store,
+        &["remote", "add", "--url", &fixture.remote.url],
+    );
+    std::fs::write(workspace.join("NOTES.md"), "back\n").expect("write");
+    let checkpoint = fixture.newgit(&workspace, &["checkpoint"]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&checkpoint.stdout),
+        String::from_utf8_lossy(&checkpoint.stderr)
+    );
+    assert!(
+        said.contains("nothing here says it is this instance"),
+        "{said}"
+    );
+    assert!(
+        said.contains("spawn this work again under another name"),
+        "{said}"
+    );
+}
+
+/// A move cut short (the token went, the binding stayed), then a move
+/// back: the instance is bound to the remote it is linked to again, with
+/// no token. Git there gets nothing rather than the full login, and the
+/// next checkpoint takes the instance back for a token scoped to it.
+#[test]
+fn moving_back_over_a_move_cut_short_gets_the_instance_its_own_token_again() {
+    let (_guard, temp) = tempdir();
+    let fixture = setup(&temp);
+    // Each token it mints its own, so taking the instance back is seen.
+    fixture.remote.state.lock().expect("state").token_label = "a_".to_owned();
+    fixture.ok(&fixture.store, &["spawn", "feature-a"]);
+    let workspace = workspace_of(&fixture, "feature-a");
+    let old_token = read_token(&workspace);
+    let other = second_remote(&fixture);
+    std::fs::write(workspace.join(".git/config.lock"), "").expect("lock");
+    let output = fixture.newgit(&fixture.store, &["remote", "add", "--url", &other.url]);
+    assert!(!output.status.success());
+    std::fs::remove_file(workspace.join(".git/config.lock")).expect("unlock");
+    assert!(!workspace.join(".git/newgit/token").exists());
+
+    log_in_to(&fixture, &[&fixture.remote.url, &other.url]);
+    fixture.ok(
+        &fixture.store,
+        &["remote", "add", "--url", &fixture.remote.url],
+    );
+    assert!(!workspace.join(".git/newgit/token").exists());
+    assert_eq!(
+        newgit_credential(&fixture, &workspace, &fixture.remote.url),
+        "",
+        "a registered instance with no token is not handed the login"
+    );
+
+    let asked = fixture.remote.requests().len();
+    std::fs::write(workspace.join("NOTES.md"), "back\n").expect("write");
+    fixture.ok(&workspace, &["checkpoint"]);
+    assert!(
+        fixture.remote.requests()[asked..].iter().any(
+            |(method, path, _)| method == "POST" && path == "/v1/projects/jack/store/instances"
+        ),
+        "{:?}",
+        &fixture.remote.requests()[asked..]
+    );
+    let token = read_token(&workspace);
+    assert_ne!(token, old_token);
+    assert_ne!(token, fake_token(LOGIN_TOKEN_ID));
+    assert_eq!(
+        std::fs::read_to_string(workspace.join(".git/newgit/token-url"))
+            .expect("token-url")
+            .trim(),
+        fixture.remote.url
+    );
+    assert_eq!(
+        newgit_credential(&fixture, &workspace, &fixture.remote.url),
+        token
+    );
+}
+
+/// `newgit credential get` for `url`'s host in `workspace`, paused where
+/// it reads the workspace's token: `meanwhile` runs there (if it gets
+/// there), as a registration on another remote would. What it answered.
+fn credential_while(
+    fixture: &Fixture,
+    workspace: &Utf8Path,
+    url: &str,
+    meanwhile: impl FnOnce(),
+) -> String {
+    use std::io::Write as _;
+    let pauses = fixture.temp.join("pauses");
+    std::fs::create_dir_all(&pauses).expect("mkdir");
+    let (protocol, host) = url.split_once("://").expect("a URL");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_newgit"))
+        .current_dir(workspace.as_str())
+        .args(["credential", "get"])
+        .env("HOME", fixture.temp.join("home").as_str())
+        .env("NEWGIT_TEST_PAUSE_AT", "workspace-token-read")
+        .env("NEWGIT_TEST_PAUSE_DIR", pauses.as_str())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("newgit runs");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(format!("protocol={protocol}\nhost={host}\npath=jack/store.git\n\n").as_bytes())
+        .expect("write");
+    let mut meanwhile = Some(meanwhile);
+    let started = std::time::Instant::now();
+    while started.elapsed().as_secs() < 30 {
+        if child.try_wait().expect("wait").is_some() {
+            break;
+        }
+        if pauses.join("workspace-token-read.paused").exists()
+            && let Some(meanwhile) = meanwhile.take()
+        {
+            meanwhile();
+            std::fs::write(pauses.join("workspace-token-read.go"), "").expect("go");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().expect("newgit exits");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("password=").map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Rewrite `workspace`'s token, who minted it, and its instance's
+/// binding, as registering it on `to` (from `from`) does.
+fn registered_elsewhere(
+    fixture: &Fixture,
+    workspace: &Utf8Path,
+    from: &str,
+    to: &str,
+    token: &str,
+) {
+    std::fs::write(workspace.join(".git/newgit/token-url"), to).expect("token-url");
+    std::fs::write(workspace.join(".git/newgit/token"), token).expect("token");
+    let path = fixture.store.join(".newgit/branches/feature-a.toml");
+    let text = std::fs::read_to_string(&path).expect("record");
+    std::fs::write(&path, text.replace(from, to)).expect("record");
+}
+
+/// Registration on another remote rewriting the token, who minted it, and
+/// the binding while `newgit credential` reads them: a token read before
+/// never goes to the remote the registration was for.
+#[test]
+fn a_token_read_while_registration_elsewhere_rewrites_it_goes_nowhere() {
+    let (_guard, temp) = tempdir();
+    let fixture = setup(&temp);
+    fixture.ok(&fixture.store, &["spawn", "feature-a"]);
+    let workspace = workspace_of(&fixture, "feature-a");
+    let first_token = read_token(&workspace);
+    let other = second_remote(&fixture);
+    name_remote_by_hand(&fixture, &other.url);
+
+    let answered = credential_while(&fixture, &workspace, &other.url, || {
+        registered_elsewhere(
+            &fixture,
+            &workspace,
+            &fixture.remote.url,
+            &other.url,
+            "tok_registered_on_b",
+        );
+    });
+    assert_ne!(answered, first_token);
+}
+
+/// The other way about: the checks pass, then registration elsewhere
+/// rewrites everything before the token is read. The token read then is
+/// not the one the checks were about, and goes nowhere.
+#[test]
+fn a_token_rewritten_after_the_checks_goes_nowhere() {
+    let (_guard, temp) = tempdir();
+    let fixture = setup(&temp);
+    fixture.ok(&fixture.store, &["spawn", "feature-a"]);
+    let workspace = workspace_of(&fixture, "feature-a");
+    let first_token = read_token(&workspace);
+    let other = second_remote(&fixture);
+    fixture.ok(&fixture.store, &["remote", "add", "--url", &other.url]);
+    registers_with_its_own_token(&fixture, &workspace, &other, &first_token);
+
+    let answered = credential_while(&fixture, &workspace, &other.url, || {
+        registered_elsewhere(
+            &fixture,
+            &workspace,
+            &other.url,
+            &fixture.remote.url,
+            "tok_registered_on_a",
+        );
+    });
+    assert_ne!(answered, "tok_registered_on_a");
+}
+
+/// Taking newgit's helpers out of `.git/config` is all or nothing: a step
+/// that fails part way (here Git refuses to write a helper back) leaves
+/// the file as it was, so a helper written by hand is never lost.
+#[test]
+fn a_failed_rewrite_of_the_helpers_loses_nothing_written_by_hand() {
+    let (_guard, temp) = tempdir();
+    let fixture = setup(&temp);
+    let section = format!("credential.{}", fixture.remote.url);
+    git(
+        &fixture.store,
+        &[
+            "config",
+            "--add",
+            &format!("{section}.helper"),
+            "!my-tool credential",
+        ],
+    );
+    let lines = |config: &str| -> Vec<String> {
+        config
+            .lines()
+            .filter(|line| line.starts_with(&format!("{section}.")))
+            .map(str::to_owned)
+            .collect()
+    };
+    let before = lines(&git_config(&fixture.store));
+    let other = second_remote(&fixture);
+
+    let bin = fixture.temp.join("refusing-git");
+    std::fs::create_dir_all(&bin).expect("mkdir");
+    let real = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .expect("sh runs");
+    let real = String::from_utf8_lossy(&real.stdout).trim().to_owned();
+    let script = bin.join("git");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = '!my-tool credential' ]; then \
+             echo 'refused' >&2; exit 1; fi\ndone\nexec '{real}' \"$@\"\n"
+        ),
+    )
+    .expect("write");
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let path = format!("{bin}:{}", std::env::var("PATH").unwrap_or_default());
+    let output = newgit_with(
+        &fixture,
+        &fixture.store,
+        &["remote", "add", "--url", &other.url],
+        &[("PATH", path)],
+    );
+    assert!(!output.status.success());
+    assert_eq!(lines(&git_config(&fixture.store)), before);
+
+    fixture.ok(&fixture.store, &["remote", "add", "--url", &other.url]);
+    assert_eq!(
+        lines(&git_config(&fixture.store)),
+        [format!("{section}.helper=!my-tool credential")]
+    );
+}
