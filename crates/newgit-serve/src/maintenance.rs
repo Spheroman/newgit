@@ -254,11 +254,13 @@ pub fn run(app: &App) -> Pass {
         }
     }
     // A home is listed as no project's only if it still is: one made while
-    // this pass ran has its row now.
+    // this pass ran has its row now, and one removed while it ran is gone.
     if !pass.orphaned.is_empty() {
         let db = app.db.lock();
-        pass.orphaned
-            .retain(|home| db::project(&db, home).is_ok_and(|found| found.is_none()));
+        pass.orphaned.retain(|home| {
+            db::project(&db, home).is_ok_and(|found| found.is_none())
+                && data.join("homes").join(home).is_dir()
+        });
     }
     for orphan in &pass.orphaned {
         eprintln!(
@@ -324,11 +326,16 @@ fn homes_under(dir: &Utf8Path) -> BTreeSet<String> {
 /// its stores (`trackers.git`, `snapshots.git`, `compose.git`), every view
 /// no fetch is being served from, and anything a stopped composition left.
 /// All of it is made again from the home's stores by the next fetch that
-/// needs it, and to the same ids. Holds the project's compose lock, which
-/// every composition into the cache holds, and which a fetch takes its
-/// view under ([`Serving`]). Each is renamed aside before it is removed,
-/// so a removal that stops part way leaves nothing a composition would take
-/// for whole. Never called from an async task.
+/// needs it: to the same ids while every pin in root's history is still in
+/// its tracker's store, and without a pin collected since (a purged
+/// tracker's) otherwise (serve.md, decision 12). Each entry is renamed
+/// aside holding the project's compose lock, which every composition into
+/// the cache holds, and which a fetch takes its view under ([`Serving`]);
+/// what was set aside is removed after letting go of it, so fetches of the
+/// project (rooted ones too) wait for renames, not for deleting a cache's
+/// loose objects. A removal that stops part way leaves only `.gone-`
+/// names, which nothing composes from and the next pass removes. Never
+/// called from an async task.
 pub fn collect_endpoint(app: &App, home: &str) -> ApiResult<Emptied> {
     let Some(id) = parse_project_key(home) else {
         return Err(HttpError::internal(format!("`{home}` is not a home")));
@@ -340,27 +347,36 @@ pub fn collect_endpoint(app: &App, home: &str) -> ApiResult<Emptied> {
         .join(&id.owner)
         .join(&id.name);
     let compose = app.compose_lock(&id.key());
-    let _composing = compose.blocking_lock();
-    // For the test that fetches while a cache is emptied.
-    app.log.wait_while("hold-endpoint-collect");
     let mut emptied = Emptied::default();
     let views = dir.join("views");
-    for entry in entries(&dir) {
-        if entry != views {
-            remove_aside(&entry)?;
-            emptied.removed += 1;
+    let aside = {
+        let _composing = compose.blocking_lock();
+        // For the test that fetches while a cache is emptied.
+        app.log.wait_while("hold-endpoint-collect");
+        let mut aside = Vec::new();
+        for entry in entries(&dir) {
+            if entry != views {
+                aside.extend(set_aside(&entry)?);
+                emptied.removed += 1;
+            }
         }
-    }
-    for entry in entries(&views) {
-        if app.serving.has(&entry) {
-            emptied.serving += 1;
-        } else {
-            remove_aside(&entry)?;
-            emptied.removed += 1;
+        for entry in entries(&views) {
+            if app.serving.has(&entry) {
+                emptied.serving += 1;
+            } else {
+                aside.extend(set_aside(&entry)?);
+                emptied.removed += 1;
+            }
         }
+        aside
+    };
+    for gone in &aside {
+        std::fs::remove_dir_all(gone)?;
     }
     // Left empty, the directories go too: a deleted project's never come
-    // back. Whatever is in them stays.
+    // back. Under the lock again, so one a composition has just made is
+    // never removed from under it; whatever is in them stays.
+    let _composing = compose.blocking_lock();
     let _ = std::fs::remove_dir(&views);
     let _ = std::fs::remove_dir(&dir);
     Ok(emptied)
@@ -378,23 +394,21 @@ fn entries(dir: &Utf8Path) -> Vec<Utf8PathBuf> {
     found
 }
 
-/// Remove `path`, a directory renamed out of the way first (unless it is
-/// one already: `.<name>.gone-…`).
-fn remove_aside(path: &Utf8Path) -> ApiResult<()> {
+/// Set `path` aside to be removed: a directory renamed out of the way
+/// (`.<name>.gone-…`, unless it is one already) and its new path, for the
+/// caller to remove; a file removed now.
+fn set_aside(path: &Utf8Path) -> ApiResult<Option<Utf8PathBuf>> {
     let name = path.file_name().unwrap_or("entry");
     if !path.is_dir() {
         std::fs::remove_file(path)?;
-        return Ok(());
+        return Ok(None);
     }
-    let gone = if name.starts_with('.') && name.contains(".gone-") {
-        path.to_owned()
-    } else {
-        let gone = path.with_file_name(format!(".{name}.gone-{}", crate::tokens::random_hex(6)));
-        std::fs::rename(path, &gone)?;
-        gone
-    };
-    std::fs::remove_dir_all(&gone)?;
-    Ok(())
+    if name.starts_with('.') && name.contains(".gone-") {
+        return Ok(Some(path.to_owned()));
+    }
+    let gone = path.with_file_name(format!(".{name}.gone-{}", crate::tokens::random_hex(6)));
+    std::fs::rename(path, &gone)?;
+    Ok(Some(gone))
 }
 
 /// Collect `home`: its merges' landings nothing waits in removed, then

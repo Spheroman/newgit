@@ -1011,12 +1011,14 @@ Resolved loudly; each is reversible.
       (the compositions, a `refs/views/<plan key>/…` for every view ever
       composed), and `views/<plan key>.git` (each a whole copy of one
       composed history, served by `upload-pack`). Nothing there is the only
-      copy of anything, every view composes again to the same ids, and a
+      copy of anything, and a
       per-fetch composition walks root's whole history whatever is cached,
       so all of it goes, rather than `git gc`, which would keep every plan
       key's view refs and so almost everything. It is emptied holding the
       project's compose lock, which every composition into it holds, so
-      none is half-way through. A fetch counts the view it serves
+      none is half-way through; what is renamed aside is deleted after
+      letting go of it, so fetches wait for renames, not for deleting
+      loose objects. A fetch counts the view it serves
       (`maintenance::Serving`) from before it lets go of that lock until
       its `upload-pack` exits, and the pass keeps each view counted then
       (`gc.last.views_serving`) for the next. Each entry is renamed aside
@@ -1051,6 +1053,20 @@ Resolved loudly; each is reversible.
   directory under `homes/` with no `projects` row is collected and named in
   `GET /v1/serve/status` (`gc.last.orphaned`) at every pass, never removed
   (decision 12). It holds its disk until someone looks.
+- **A per-fetch view keeps its ids only while its pins do.** Decided
+  with #469: a view composed again after a pass has the ids it had
+  before while every pin in root's history is still in its tracker's
+  store. Once a tracker's history is rewritten (a purge: `pull --remote
+  --force`, then `merge main`) and the home's collection drops the
+  commits it left, a pin of one of them can no longer be composed, so
+  that view is composed without it, and every composed commit from the
+  first such pin on gets a new id: a reader who cloned before sees a
+  forced update. That is the purge taking effect for readers served per
+  fetch, which is the point of one; before #469 the endpoint's
+  `snapshots.git` kept every pin it had ever fetched, so purged content
+  stayed in those views for good. Readers served the stored rooted
+  history keep the purged commits until #501 lands, so until then the
+  two kinds of reader can disagree after a purge.
 - **The first per-fetch view after a pass composes from nothing.** Emptying
   the endpoint cache (decision 12) drops root's fetched history and every
   cached view with it, so the next fetch of a view composed per fetch
