@@ -103,7 +103,31 @@ pub struct RemoteBinding {
     /// `<owner>/<name>`.
     pub project: String,
     /// The project's Git endpoint — what this workspace's `origin` fetches.
+    /// As the remote names it, which behind a proxy need not start with
+    /// [`Self::url`]: never what says which remote this is.
     pub endpoint: String,
+    /// The remote's URL as this client named it when it registered the
+    /// instance (`[remote] url`): what says which remote the binding, and
+    /// the workspace's token, belong to. `None` on a binding from before
+    /// newgit recorded it; see [`Self::is_on`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl RemoteBinding {
+    /// Whether this is a binding to `project` on the remote at `url`, as
+    /// this client names that remote. A binding from before newgit
+    /// recorded its URL is judged by its endpoint, which is then
+    /// `<url>/<project>.git` exactly; one made behind a proxy that named it
+    /// otherwise is taken for another remote's, never guessed at.
+    pub fn is_on(&self, url: &str, project: &str) -> bool {
+        let url = url.trim_end_matches('/');
+        self.project == project
+            && match &self.url {
+                Some(made_under) => made_under.trim_end_matches('/') == url,
+                None => self.endpoint == format!("{url}/{project}.git"),
+            }
+    }
 }
 
 /// Which concrete instance of a resource this branch instance is bound to:

@@ -1307,7 +1307,16 @@ pub fn credential(operation: &str) -> Result<()> {
     if !on_remote_host {
         return Ok(());
     }
-    let workspace = remote::enclosing_workspace_token(&cwd, &url)?;
+    // A workspace's own token goes only to the project its instance is
+    // registered on, on this remote; anything else answers as the login.
+    let workspace = match project_remote()
+        .ok()
+        .flatten()
+        .and_then(|section| section.project)
+    {
+        Some(project) => remote::enclosing_workspace_token(&cwd, &url, &project)?,
+        None => None,
+    };
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     let endpoint_path = matches!(parts.as_slice(), [owner, project] if project.ends_with(".git") && !owner.contains('.'));
     if endpoint_path || path.is_empty() {

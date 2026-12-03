@@ -49,17 +49,23 @@ impl BranchManager {
     ///
     /// - The project root's `.git/config` loses newgit's credential helper
     ///   for every other host (anything written there by hand stays).
-    /// - Every instance bound anywhere but `endpoint` is bound nowhere now.
-    ///   In this order, so a step that fails leaves the binding for the
-    ///   next run, and never a token or helper beside a remote it was not
-    ///   minted for: its workspace's `origin` fetches `endpoint` and Git's
-    ///   credential config names only this remote's host; its saved
-    ///   (evicted) Git config loses the other hosts too; its token goes,
-    ///   the workspace's and the evicted copy; and last its binding, which
-    ///   is kept in [`BranchInstance::moved_off`] so moving back takes the
-    ///   same instance back. Its next checkpoint registers it here, which is
-    ///   the retry every instance whose registration failed already takes.
-    /// - Any instance's token another remote minted goes, bound or not.
+    /// - Every instance not bound to this remote (judged by
+    ///   [`crate::branch::RemoteBinding::is_on`], never by `endpoint`) loses
+    ///   its token, the workspace's and the evicted copy, first: a token is
+    ///   kept only beside a binding to this remote, and only if this remote
+    ///   minted it. One from before newgit recorded who minted it is
+    ///   stamped this remote's only there, where the binding vouches for it.
+    /// - Then Git's config: its workspace's `origin` fetches `endpoint`, and
+    ///   its credential config (and the evicted copy of it) names only this
+    ///   remote's host.
+    /// - Last its binding, kept in [`BranchInstance::moved_off`] so moving
+    ///   back takes the same instance back. Its next checkpoint registers it
+    ///   here, which is the retry every instance whose registration failed
+    ///   already takes.
+    ///
+    /// So a step that fails (a `config.lock` held) leaves the binding,
+    /// which is what makes running `remote add` again finish it, and never
+    /// a token anything would send: by then it is gone.
     pub fn forget_other_remotes(&self, endpoint: &str) -> Result<Relinked> {
         let mut relinked = Relinked::default();
         let Some(link) = &self.remote else {
@@ -99,13 +105,46 @@ impl BranchManager {
         helper: &str,
     ) -> Result<Option<String>> {
         let (_lock, mut branch) = self.locked_branch(name)?;
-        let stale = branch
+        let here = branch
             .remote
             .as_ref()
-            .is_some_and(|remote| remote.project != project || remote.endpoint != endpoint);
+            .is_some_and(|remote| remote.is_on(url, project));
+        let stale = branch.remote.is_some() && !here;
         let workspace = branch.workspace_path.clone();
-        // Git's config first: a workspace whose config cannot be changed (a
-        // `config.lock` held) keeps everything, binding included.
+        let evicted = self.evict_state_dir(&branch);
+        let minted_here =
+            |minted_by: &str| minted_by.trim().trim_end_matches('/') == url.trim_end_matches('/');
+
+        // Tokens first. An instance bound nowhere has none to keep either:
+        // registration wrote one and saving the binding failed, and whose
+        // it is nothing says.
+        let saved_token = evicted.join("token");
+        let saved_url = evicted.join("token-url");
+        match std::fs::read_to_string(&saved_url) {
+            Ok(minted_by) if here && minted_here(&minted_by) => {}
+            Err(error) if here && error.kind() == std::io::ErrorKind::NotFound => {
+                if saved_token.is_file() {
+                    crate::remote::write_private(&saved_url, url.trim_end_matches('/'))?;
+                }
+            }
+            _ => {
+                for path in [&saved_token, &saved_url] {
+                    remove_if_there(path)?;
+                }
+            }
+        }
+        match crate::remote::workspace_token_url(&workspace)? {
+            Some(minted_by) if here && minted_here(&minted_by) => {}
+            None if here => {
+                if let Some(token) = crate::remote::workspace_token(&workspace)? {
+                    crate::remote::write_workspace_token(&workspace, url, &token)?;
+                }
+            }
+            _ => crate::remote::remove_workspace_token(&workspace)?,
+        }
+
+        // Git's config next: a workspace whose config cannot be changed (a
+        // `config.lock` held) keeps its binding, for the next run.
         if workspace.join(".git").is_dir() {
             GitSource::workspace_forget_credential_helpers(&workspace, Some(url), helper)?;
             if stale {
@@ -117,40 +156,13 @@ impl BranchManager {
                 GitSource::workspace_use_credential_helper(&workspace, &[endpoint], helper)?;
             }
         }
-        // An evicted workspace's saved config and token come back at
-        // `start`: neither may name another remote by then.
-        let evicted = self.evict_state_dir(&branch);
         GitSource::config_file_forget_credential_helpers(
             &evicted.join("config"),
             Some(url),
             helper,
         )?;
-        let saved_elsewhere = std::fs::read_to_string(evicted.join("token-url"))
-            .is_ok_and(|minted_by| minted_by.trim().trim_end_matches('/') != url);
-        if stale || saved_elsewhere {
-            for path in [evicted.join("token"), evicted.join("token-url")] {
-                match std::fs::remove_file(&path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(source) => return Err(crate::error::NewgitError::io(&path, source)),
-                }
-            }
-        }
-        let minted_elsewhere = crate::remote::workspace_token_url(&workspace)?
-            .is_some_and(|minted_by| minted_by.trim_end_matches('/') != url);
-        if stale || minted_elsewhere {
-            crate::remote::remove_workspace_token(&workspace)?;
-        }
+
         if !stale {
-            // A token from before newgit recorded who minted it, on an
-            // instance bound here: this remote's, and now it says so, so a
-            // later move can never take it for another remote's.
-            if let (Some(token), None) = (
-                crate::remote::workspace_token(&workspace)?,
-                crate::remote::workspace_token_url(&workspace)?,
-            ) {
-                crate::remote::write_workspace_token(&workspace, url, &token)?;
-            }
             return Ok(None);
         }
         let Some(old) = branch.remote.take() else {
@@ -162,5 +174,13 @@ impl BranchManager {
         branch.updated_at = chrono::Utc::now();
         self.store.save_branch_record(&branch)?;
         Ok(Some(old.endpoint))
+    }
+}
+
+fn remove_if_there(path: &camino::Utf8Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(crate::error::NewgitError::io(path, source)),
     }
 }

@@ -841,7 +841,32 @@ impl GitSource {
                 &format!("credential.{host}.helper"),
                 helper,
             ])?;
+            // Whether `useHttpPath` was there before newgit, so undoing this
+            // removes it only if newgit wrote it: recorded as
+            // `newgit.credentialUseHttpPath = <host>`, in the same file.
+            let set_before = run_git(&[
+                "-C",
+                workspace.as_str(),
+                "config",
+                "--local",
+                "--get",
+                &format!("credential.{host}.useHttpPath"),
+            ])
+            .is_ok();
             config("useHttpPath", "true")?;
+            if !set_before {
+                run_git(&[
+                    "-C",
+                    workspace.as_str(),
+                    "config",
+                    "--local",
+                    "--fixed-value",
+                    "--replace-all",
+                    WROTE_USE_HTTP_PATH,
+                    &host,
+                    &host,
+                ])?;
+            }
         }
         Ok(())
     }
@@ -2387,21 +2412,35 @@ pub fn auth_env(auth: Option<&str>) -> Vec<(String, String)> {
     config_env(&[("http.extraHeader", header), ("credential.helper", "")])
 }
 
+/// Where [`GitSource::workspace_use_credential_helper`] records each host
+/// whose `useHttpPath` it set where none was: so undoing it removes only
+/// that, never one a person set.
+const WROTE_USE_HTTP_PATH: &str = "newgit.credentialUseHttpPath";
+
 /// Remove exactly what [`GitSource::workspace_use_credential_helper`]
-/// wrote — `helper` itself, the empty entry before it, and `useHttpPath` —
-/// from each `credential.<host>` section whose host is not `keep`'s and
-/// that holds `helper`. Anything else in a section (a helper or key written
-/// by hand) stays. `config` is the `git config` invocation naming one file.
+/// wrote from each `credential.<host>` section whose host is not `keep`'s
+/// and that holds `helper`: `helper` itself, the one empty entry right
+/// before it (Git's "forget the helpers before this one"), and
+/// `useHttpPath` where newgit recorded writing it. Every other entry stays,
+/// in its order: a helper written by hand, an empty entry anywhere else, a
+/// `useHttpPath` that was there first, and one from before newgit recorded
+/// that (it cannot tell, so it leaves it; with no helper beside it, it asks
+/// nothing of anyone). `config` is the `git config` invocation naming one
+/// file.
 fn forget_credential_helpers(
     config: &[&str],
     keep: Option<&str>,
     helper: &str,
 ) -> Result<Vec<String>> {
     let keep = keep.and_then(credential_host);
-    let mut args = config.to_vec();
-    args.extend(["-z", "--get-regexp", r"^credential\..+\.helper$"]);
+    let git_config = |rest: &[&str]| {
+        let mut args = config.to_vec();
+        args.extend_from_slice(rest);
+        run_git(&args)
+    };
     // Nothing matching is an error (status 1): nothing to undo.
-    let listed = run_git(&args).unwrap_or_default();
+    let listed =
+        git_config(&["-z", "--get-regexp", r"^credential\..+\.helper$"]).unwrap_or_default();
     let mut hosts: Vec<String> = Vec::new();
     for entry in listed.split('\0').filter(|entry| !entry.is_empty()) {
         let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
@@ -2418,17 +2457,40 @@ fn forget_credential_helpers(
             hosts.push(host.to_owned());
         }
     }
+    let wrote_use_http_path = git_config(&["--get-all", WROTE_USE_HTTP_PATH]).unwrap_or_default();
     for host in &hosts {
-        let unset = |key: &str, value: &str| {
-            let mut args = config.to_vec();
-            let key = format!("credential.{host}.{key}");
-            args.extend(["--fixed-value", "--unset-all", &key, value]);
-            run_git(&args).map(drop)
-        };
-        unset("helper", helper)?;
-        // Absent (status 5) is fine: someone removed it already.
-        let _ = unset("helper", "");
-        let _ = unset("useHttpPath", "true");
+        let key = format!("credential.{host}.helper");
+        // Git keeps the helpers as a list read in order, so the list is
+        // written back as it was, less newgit's entries.
+        let helpers = git_config(&["-z", "--get-all", &key]).unwrap_or_default();
+        let helpers: Vec<&str> = helpers.split_terminator('\0').collect();
+        let mut kept: Vec<&str> = Vec::new();
+        let mut previous_kept = false;
+        for value in helpers {
+            if value == helper {
+                if previous_kept && kept.last() == Some(&"") {
+                    kept.pop();
+                }
+                previous_kept = false;
+                continue;
+            }
+            kept.push(value);
+            previous_kept = true;
+        }
+        git_config(&["--unset-all", &key])?;
+        for value in kept {
+            git_config(&["--add", &key, value])?;
+        }
+        if wrote_use_http_path.lines().any(|wrote| wrote == host) {
+            // Absent (status 5) is fine: someone removed it already.
+            let _ = git_config(&[
+                "--fixed-value",
+                "--unset-all",
+                &format!("credential.{host}.useHttpPath"),
+                "true",
+            ]);
+            git_config(&["--fixed-value", "--unset-all", WROTE_USE_HTTP_PATH, host])?;
+        }
     }
     Ok(hosts)
 }

@@ -410,8 +410,8 @@ fn an_evicted_instance_comes_back_without_the_old_remote() {
 }
 
 /// A workspace whose `.git/config` cannot be changed (a `config.lock` an
-/// agent's Git holds) keeps everything, binding included, and `remote add`
-/// says it is not finished. Nothing in between hands either remote's
+/// agent's Git holds) keeps its binding and Git config, but not its token,
+/// and `remote add` says it is not finished. Nothing in between hands either remote's
 /// credentials to the other; running it again finishes.
 #[test]
 fn a_locked_workspace_keeps_its_binding_until_remote_add_runs_again() {
@@ -437,7 +437,9 @@ fn a_locked_workspace_keeps_its_binding_until_remote_add_runs_again() {
         record(&fixture, "feature-a").contains(&format!("{}/jack/store.git", fixture.remote.url)),
         "still bound where it was"
     );
-    assert_eq!(read_token(&workspace), old_token);
+    // The token went first, before anything that could fail: only the
+    // binding, which is what lets the next run finish, is kept.
+    assert!(!workspace.join(".git/newgit/token").exists());
 
     // Git still has the old host's helper here, and newgit answers it
     // nothing: not the new remote's login. The new host never gets the old
@@ -618,4 +620,273 @@ fn forgetting_the_old_host_reads_only_the_repository_config() {
         "{local}"
     );
     assert_eq!(std::fs::read_to_string(&global).expect("global"), before);
+}
+
+/// Make the workspace's token one from before newgit recorded who minted
+/// it: every instance on a machine at upgrade has one like it.
+fn forget_who_minted(workspace: &Utf8Path) {
+    std::fs::remove_file(workspace.join(".git/newgit/token-url")).expect("token-url");
+}
+
+/// `[remote]` changed with no `remote add` here: a teammate's commit, an
+/// edit by hand, or a `checkout` of an older config.
+fn name_remote_by_hand(fixture: &Fixture, url: &str) {
+    let config = fixture.store.join(".newgit/config.toml");
+    let text = std::fs::read_to_string(&config).expect("config");
+    std::fs::write(&config, text.replace(&fixture.remote.url, url)).expect("write");
+}
+
+/// A move cut short after the workspace's `origin` and credential helper
+/// were pointed at the new remote, before its token went: still bound to
+/// the old remote, with an old token that names no remote. Git asking for
+/// the new host's password never gets that token.
+#[test]
+fn an_interrupted_move_never_hands_an_unstamped_token_to_the_new_remote() {
+    let (_guard, temp) = tempdir();
+    let fixture = setup(&temp);
+    fixture.ok(&fixture.store, &["spawn", "feature-a"]);
+    let workspace = workspace_of(&fixture, "feature-a");
+    let old_token = read_token(&workspace);
+    forget_who_minted(&workspace);
+    let other = second_remote(&fixture);
+    name_remote_by_hand(&fixture, &other.url);
+    let helper = git(
+        &workspace,
+        &[
+            "config",
+            "--local",
+            "--get-all",
+            &format!("credential.{}.helper", fixture.remote.url),
+        ],
+    );
+    let helper = helper.lines().last().expect("newgit's helper").to_owned();
+    git(
+        &workspace,
+        &[
+            "config",
+            "remote.origin.url",
+            &format!("{}/jack/store.git", other.url),
+        ],
+    );
+    git(
+        &workspace,
+        &[
+            "config",
+            "--add",
+            &format!("credential.{}.helper", other.url),
+            &helper,
+        ],
+    );
+
+    assert_ne!(git_fill(&fixture, &workspace, &other.url), old_token);
+    assert_ne!(
+        newgit_credential(&fixture, &workspace, &other.url),
+        old_token
+    );
+    assert!(
+        !std::fs::read_to_string(workspace.join(".git/newgit/token-url"))
+            .is_ok_and(|minted_by| minted_by.trim() == other.url),
+        "the old token is never labelled the new remote's"
+    );
+
+    // Running `remote add` again finishes the move.
+    fixture.ok(&fixture.store, &["remote", "add", "--url", &other.url]);
+    registers_with_its_own_token(&fixture, &workspace, &other, &old_token);
+}
+
+/// `[remote]` names another remote with no `remote add` run here: the
+/// instance is still registered on the first, its token names no remote,
+/// and its next checkpoint sends that token nowhere. It says to move it.
+#[test]
+fn a_remote_changed_without_remote_add_never_gets_an_unstamped_token() {
+    let (_guard, temp) = tempdir();
+    let fixture = setup(&temp);
+    fixture.ok(&fixture.store, &["spawn", "feature-a"]);
+    let workspace = workspace_of(&fixture, "feature-a");
+    let old_token = read_token(&workspace);
+    forget_who_minted(&workspace);
+    let other = second_remote(&fixture);
+    name_remote_by_hand(&fixture, &other.url);
+
+    std::fs::write(workspace.join("NOTES.md"), "edited\n").expect("write");
+    let checkpoint = fixture.newgit(&workspace, &["checkpoint"]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&checkpoint.stdout),
+        String::from_utf8_lossy(&checkpoint.stderr)
+    );
+    assert!(
+        !tokens_sent(&other, 0).contains(&old_token),
+        "the first remote's token reached the second: {:?}",
+        other.requests()
+    );
+    assert!(said.contains("run `newgit remote add`"), "{said}");
+    assert_ne!(
+        newgit_credential(&fixture, &workspace, &other.url),
+        old_token
+    );
+
+    fixture.ok(&fixture.store, &["remote", "add", "--url", &other.url]);
+    registers_with_its_own_token(&fixture, &workspace, &other, &old_token);
+}
+
+/// Registration wrote the token and saving the binding failed: an
+/// instance bound nowhere, with a token that names no remote. Moving never
+/// labels that token the new remote's; the instance registers there for a
+/// token of its own.
+#[test]
+fn an_unbound_instance_never_has_its_token_labelled_another_remotes() {
+    let (_guard, temp) = tempdir();
+    let fixture = setup(&temp);
+    fixture.ok(&fixture.store, &["spawn", "feature-a"]);
+    let workspace = workspace_of(&fixture, "feature-a");
+    let old_token = read_token(&workspace);
+    forget_who_minted(&workspace);
+    let path = fixture.store.join(".newgit/branches/feature-a.toml");
+    let text = std::fs::read_to_string(&path).expect("record");
+    let start = text.find("[remote]\n").expect("a binding");
+    let end = text[start + 1..]
+        .find("\n[")
+        .map_or(text.len(), |at| start + 2 + at);
+    std::fs::write(&path, format!("{}{}", &text[..start], &text[end..])).expect("write");
+    assert!(!record(&fixture, "feature-a").contains("endpoint"));
+    let other = second_remote(&fixture);
+
+    fixture.ok(&fixture.store, &["remote", "add", "--url", &other.url]);
+    assert!(!workspace.join(".git/newgit/token").exists());
+    assert_ne!(
+        newgit_credential(&fixture, &workspace, &other.url),
+        old_token
+    );
+    registers_with_its_own_token(&fixture, &workspace, &other, &old_token);
+}
+
+/// Evicted while bound to the first remote, with a saved token that names
+/// no remote; `[remote]` then names the second, and the move has not run
+/// for this instance. `start` does not hand the saved token back labelled
+/// the second remote's.
+#[test]
+fn start_never_labels_a_saved_token_another_remotes() {
+    let (_guard, temp) = tempdir();
+    let fixture = setup(&temp);
+    fixture.ok(&fixture.store, &["spawn", "feature-a"]);
+    let workspace = workspace_of(&fixture, "feature-a");
+    let old_token = read_token(&workspace);
+    forget_who_minted(&workspace);
+    fixture.ok(&fixture.store, &["stop", "feature-a", "--evict"]);
+    // The eviction's checkpoint stamped it; saved before newgit did, it
+    // would name no remote.
+    let saved = fixture.store.join(".newgit/state/feature-a/evicted");
+    let _ = std::fs::remove_file(saved.join("token-url"));
+    assert!(saved.join("token").exists());
+    let other = second_remote(&fixture);
+    name_remote_by_hand(&fixture, &other.url);
+
+    let output = fixture.newgit(&fixture.store, &["start", "feature-a"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !std::fs::read_to_string(workspace.join(".git/newgit/token-url"))
+            .is_ok_and(|minted_by| minted_by.trim() == other.url),
+        "the first remote's token came back labelled the second's"
+    );
+    assert!(!tokens_sent(&other, 0).contains(&old_token));
+}
+
+/// A remote that names its endpoints otherwise than its URL (serve behind
+/// a TLS proxy without `--url`, or `localhost` for `127.0.0.1`): moving
+/// back still takes the same instance back, judged by the URL it was
+/// registered under.
+#[test]
+fn moving_back_behind_a_proxy_takes_the_same_instance_back() {
+    let (_guard, temp) = tempdir();
+    let fixture = setup(&temp);
+    fixture.ok(&fixture.store, &["spawn", "feature-a"]);
+    let workspace = workspace_of(&fixture, "feature-a");
+    let first_token = read_token(&workspace);
+    let other = second_remote(&fixture);
+    other.state.lock().expect("state").base = other.url.replace("127.0.0.1", "localhost");
+    fixture.ok(&fixture.store, &["remote", "add", "--url", &other.url]);
+    registers_with_its_own_token(&fixture, &workspace, &other, &first_token);
+    assert!(record(&fixture, "feature-a").contains("localhost"));
+
+    log_in_to(&fixture, &[&fixture.remote.url, &other.url]);
+    fixture.ok(
+        &fixture.store,
+        &["remote", "add", "--url", &fixture.remote.url],
+    );
+    fixture.ok(&fixture.store, &["remote", "add", "--url", &other.url]);
+    std::fs::write(workspace.join("NOTES.md"), "back\n").expect("write");
+    let checkpoint = fixture.newgit(&workspace, &["checkpoint"]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&checkpoint.stdout),
+        String::from_utf8_lossy(&checkpoint.stderr)
+    );
+    assert!(checkpoint.status.success(), "{said}");
+    assert!(!said.contains("already exists"), "{said}");
+    let bound = record(&fixture, "feature-a");
+    let (now, _) = bound.split_once("[[moved_off]]").unwrap_or((&bound, ""));
+    assert!(
+        now.contains(&format!("url = \"{}\"", other.url)),
+        "registered on the second remote again: {bound}"
+    );
+}
+
+/// Undoing newgit's credential config for a host removes what newgit
+/// wrote and nothing else: an empty helper entry and a `useHttpPath`
+/// a person wrote for that host stay.
+#[test]
+fn forgetting_a_host_keeps_what_a_person_wrote_for_it() {
+    let (_guard, temp) = tempdir();
+    let fixture = setup(&temp);
+    let other = second_remote(&fixture);
+    let section = format!("credential.{}", other.url);
+    git(
+        &fixture.store,
+        &["config", &format!("{section}.useHttpPath"), "true"],
+    );
+    fixture.ok(&fixture.store, &["remote", "add", "--url", &other.url]);
+    for value in ["", "!my-tool credential"] {
+        git(
+            &fixture.store,
+            &["config", "--add", &format!("{section}.helper"), value],
+        );
+    }
+
+    log_in_to(&fixture, &[&fixture.remote.url, &other.url]);
+    fixture.ok(
+        &fixture.store,
+        &["remote", "add", "--url", &fixture.remote.url],
+    );
+    let local = git_config(&fixture.store);
+    let left: Vec<&str> = local
+        .lines()
+        .filter(|line| line.starts_with(&format!("{section}.")))
+        .collect();
+    assert_eq!(
+        left,
+        [
+            format!("{section}.usehttppath=true"),
+            format!("{section}.helper="),
+            format!("{section}.helper=!my-tool credential"),
+        ],
+        "{local}"
+    );
+    // What newgit wrote for the host it is linked to now is all there, and
+    // its record of writing `useHttpPath` names only that host.
+    assert!(
+        local.contains(&format!(
+            "newgit.credentialusehttppath={}",
+            fixture.remote.url
+        )),
+        "{local}"
+    );
+    assert!(
+        !local.contains(&format!("newgit.credentialusehttppath={}", other.url)),
+        "{local}"
+    );
 }

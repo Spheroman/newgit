@@ -14,16 +14,32 @@
   Every instance bound to another remote is unbound, judged from its
   binding rather than from what `[remote]` said before, so running `remote
   add` again finishes an interrupted move and `remote delete` then `remote
-  add` moves instances too. Its Git config is fixed first and its tokens
-  (an evicted copy included) and binding go last, so a failure leaves it
-  bound for the next run, and `remote add` exits non-zero saying so. A
-  workspace token now records the remote that minted it and is never sent
-  to another, and `newgit credential` answers only the linked remote's
-  host, so a helper left behind for the old host gets nothing (nor does an
-  Artifacts URL on the Worker's own host, which nothing of newgit's used). Only the
-  entries newgit wrote leave `.git/config`. Moving back takes the same
-  instance back: `newgit serve` lets its owner `adopt` it with a new token
-  and revokes the old ones, where it used to answer `409`. The old remote's
-  checkpoints and per-user trackers stay there, and `remote add` says so:
-  copying them needs the old remote, and a whole remote's move is a
-  server-side copy.
+  add` moves instances too. Its tokens (an evicted copy included) go
+  first, its Git config next, and its binding last, so a failure leaves
+  nothing that could be sent and the binding for the next run, and `remote
+  add` exits non-zero saying so. A binding records the URL it was made
+  under, which is what says which remote it is on: behind a proxy the
+  endpoint a remote reports need not match.
+
+  A workspace token is sent only while the instance's own binding is on
+  the remote `[remote]` names and that remote minted the token (its URL is
+  now kept beside it). Otherwise `newgit credential` acts as the login and
+  a checkpoint refuses to sync, saying to run `newgit remote add`, so
+  `[remote]` changing with no `remote add` here (a teammate's commit, an
+  edit, a `checkout`) sends nothing. Tokens from before this release name
+  no remote and are trusted only beside a binding to the linked remote:
+  there they are stamped when first used; an instance bound elsewhere or
+  nowhere loses its token at the next `remote add`. `start` restores an
+  evicted token on the same terms. `newgit credential` answers only the
+  linked remote's host, so a helper left behind for the old host gets
+  nothing (nor does an Artifacts URL on the Worker's own host, which
+  nothing of newgit's used).
+
+  Only what newgit wrote leaves `.git/config`: its helper, the one empty
+  entry before it, and `useHttpPath` where newgit recorded setting it. A
+  `useHttpPath` newgit set before this release stays, since newgit cannot
+  tell it from one a person set. Moving back takes the same instance back:
+  `newgit serve` lets its owner `adopt` it with a new token and revokes the
+  old ones, where it used to answer `409`. The old remote's checkpoints and
+  per-user trackers stay there, and `remote add` says so: copying them
+  needs the old remote, and a whole remote's move is a server-side copy.

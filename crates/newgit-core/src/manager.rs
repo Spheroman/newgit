@@ -4460,16 +4460,31 @@ impl BranchManager {
         let Some(link) = &self.remote else {
             return Ok(());
         };
-        if branch.remote.is_some() {
-            return Ok(());
+        if let Some(bound) = &branch.remote {
+            if bound.is_on(&link.url, &link.project) {
+                return Ok(());
+            }
+            // `[remote]` names another remote than the one this instance is
+            // registered on (a teammate's commit, an edit, a `checkout` of
+            // an older config): nothing of it, its token least of all, goes
+            // to either until `remote add` moves it.
+            return Err(NewgitError::Unsupported(format!(
+                "`{}` is registered on {}, but [remote] names {}/{}: run `newgit remote add` \
+                 in the project's store to move it there",
+                branch.name,
+                bound.url.as_deref().unwrap_or(&bound.endpoint),
+                link.url.trim_end_matches('/'),
+                link.project
+            )));
         }
         // Registered there before the project moved away and back: the
-        // instance there is this one, taken back rather than refused.
-        let endpoint = link.endpoint();
+        // instance there is this one, taken back rather than refused. Judged
+        // by the URL it was registered under, as `[remote]` names it, not by
+        // the endpoint that remote reported (behind a proxy, the two differ).
         let adopt = branch
             .moved_off
             .iter()
-            .any(|left| left.project == link.project && left.endpoint == endpoint);
+            .any(|left| left.is_on(&link.url, &link.project));
         let registered = link.connect(Acting::Login)?.register_instance(
             &link.project,
             &branch.slug,
@@ -4491,10 +4506,11 @@ impl BranchManager {
         branch.remote = Some(RemoteBinding {
             project: link.project.clone(),
             endpoint: registered.endpoint.clone(),
+            url: Some(link.url.trim_end_matches('/').to_owned()),
         });
         branch
             .moved_off
-            .retain(|left| left.project != link.project || left.endpoint != endpoint);
+            .retain(|left| !left.is_on(&link.url, &link.project));
         branch.updated_at = Utc::now();
         self.store.save_branch_record(branch)?;
         // `origin` now fetches the endpoint, and Git asks newgit for the

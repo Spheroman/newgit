@@ -1401,18 +1401,52 @@ pub fn workspace_token_url(workspace: &Utf8Path) -> Result<Option<String>> {
     read_trimmed(&workspace_token_url_path(workspace))
 }
 
-/// The workspace's token, if it was minted by `url`. A token minted by
-/// another remote (the project moved, and something left it behind) is
-/// never sent to this one; the caller falls back to the login. A token
-/// from before newgit recorded its remote names none and is taken as the
-/// project's: `remote add` clears every instance bound elsewhere.
-pub fn workspace_token_for(workspace: &Utf8Path, url: &str) -> Result<Option<String>> {
+/// The workspace's token, if it may be sent to `project` on the remote at
+/// `url`. Two things must say so, on every read:
+///
+/// - the instance's own binding (its record in the store its marker names)
+///   is to `project` on `url` ([`crate::branch::RemoteBinding::is_on`]),
+///   so `[remote]` changing under an instance (a teammate's commit, an
+///   edit, a `checkout`) never hands its token to the remote it names now;
+/// - the token was minted by `url`. One from before newgit recorded who
+///   minted it names nobody and is never trusted on its own: the binding
+///   above vouches for it, since registration writes both, and it is
+///   stamped `url`'s here. An instance with no binding has no token to send.
+///
+/// Anything else is `None`, and the caller acts as the login or refuses.
+pub fn workspace_token_for(
+    workspace: &Utf8Path,
+    url: &str,
+    project: &str,
+) -> Result<Option<String>> {
     let Some(token) = workspace_token(workspace)? else {
         return Ok(None);
     };
+    if !workspace_binding(workspace)?.is_some_and(|bound| bound.is_on(url, project)) {
+        return Ok(None);
+    }
     match workspace_token_url(workspace)? {
-        Some(minted_by) if normalize(&minted_by) != normalize(url) => Ok(None),
-        _ => Ok(Some(token)),
+        Some(minted_by) => Ok((normalize(&minted_by) == normalize(url)).then_some(token)),
+        None => {
+            write_workspace_token(workspace, url, &token)?;
+            Ok(Some(token))
+        }
+    }
+}
+
+/// Where the instance whose workspace is `workspace` is registered, read
+/// from its binding record: `None` when it is registered nowhere, or the
+/// workspace names no instance (no marker, or a record since removed).
+fn workspace_binding(workspace: &Utf8Path) -> Result<Option<crate::branch::RemoteBinding>> {
+    let marker_path = crate::materializer::workspace_marker_path(workspace);
+    if !marker_path.is_file() {
+        return Ok(None);
+    }
+    let marker: crate::materializer::WorkspaceMarker = crate::store::read_toml_at(&marker_path)?;
+    match crate::store::MetadataStore::at(marker.store_root).find_branch(&marker.branch) {
+        Ok(branch) => Ok(branch.remote),
+        Err(NewgitError::UnknownBranchInstance(_)) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -1838,19 +1872,20 @@ pub fn token_expiry(token: &str) -> Option<i64> {
     claims.get("exp")?.as_i64()
 }
 
-/// The workspace enclosing `start`, if it has its own token minted by
-/// `url`: the nearest ancestor with `.git/newgit/token`. One whose token
-/// another remote minted has none for `url`.
+/// The workspace enclosing `start`, if it has its own token for `project`
+/// on `url` ([`workspace_token_for`]): the nearest ancestor with
+/// `.git/newgit/token`. One whose token is another remote's, or whose
+/// instance is bound to another, has none.
 pub fn enclosing_workspace_token(
     start: &Utf8Path,
     url: &str,
+    project: &str,
 ) -> Result<Option<(Utf8PathBuf, String)>> {
     let mut dir = Some(start);
     while let Some(current) = dir {
         if workspace_token_path(current).is_file() {
-            return Ok(
-                workspace_token_for(current, url)?.map(|token| (current.to_path_buf(), token))
-            );
+            return Ok(workspace_token_for(current, url, project)?
+                .map(|token| (current.to_path_buf(), token)));
         }
         dir = current.parent();
     }
@@ -1929,15 +1964,18 @@ impl RemoteLink {
     /// The real remote over HTTPS.
     pub fn http(project: &str, url: &str) -> Self {
         let base = url.trim_end_matches('/').to_owned();
+        let key = project.to_owned();
         Self::new(
             project,
             base.clone(),
             move |acting| -> Result<Box<dyn Remote>> {
                 match acting {
-                    Acting::Workspace(workspace) => match workspace_token_for(workspace, &base)? {
-                        Some(token) => Ok(Box::new(workspace_remote(&base, workspace, token)?)),
-                        None => Ok(Box::new(login_remote(&base)?)),
-                    },
+                    Acting::Workspace(workspace) => {
+                        match workspace_token_for(workspace, &base, &key)? {
+                            Some(token) => Ok(Box::new(workspace_remote(&base, workspace, token)?)),
+                            None => Ok(Box::new(login_remote(&base)?)),
+                        }
+                    }
                     Acting::Login => Ok(Box::new(login_remote(&base)?)),
                 }
             },

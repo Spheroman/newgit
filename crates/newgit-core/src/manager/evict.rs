@@ -1110,21 +1110,28 @@ impl BranchManager {
             self.apply_sparse_to(branch, true)?;
         }
         self.ensure_workspace_excludes(branch)?;
-        // The saved token comes back only to an instance still registered
-        // on the remote that minted it: one the project moved away from has
-        // no binding, and registers on the new remote at its next
-        // checkpoint instead.
+        // The saved token comes back only to an instance registered on the
+        // remote `[remote]` names, and only if that remote minted it. One
+        // the project moved away from has no binding, and registers on the
+        // new remote at its next checkpoint instead; one bound to another
+        // remote than `[remote]` names (a move not finished for it) gets
+        // nothing back. A saved token from before newgit recorded who
+        // minted it is that binding's, which vouches for it, and is
+        // stamped so here.
         let state = self.evict_state_dir(branch);
-        if let (Some(link), Some(_), Ok(token)) = (
+        if let (Some(link), Some(bound), Ok(token)) = (
             &self.remote,
             &branch.remote,
             std::fs::read_to_string(state.join("token")),
-        ) {
-            let minted_by = std::fs::read_to_string(state.join("token-url"))
-                .map_or_else(|_| link.url.clone(), |url| url.trim().to_owned());
-            if minted_by.trim_end_matches('/') == link.url.trim_end_matches('/') {
-                crate::remote::write_workspace_token(&workspace, &minted_by, token.trim())?;
-            }
+        ) && bound.is_on(&link.url, &link.project)
+            && std::fs::read_to_string(state.join("token-url")).map_or_else(
+                |error| error.kind() == std::io::ErrorKind::NotFound,
+                |minted_by| {
+                    minted_by.trim().trim_end_matches('/') == link.url.trim_end_matches('/')
+                },
+            )
+        {
+            crate::remote::write_workspace_token(&workspace, &link.url, token.trim())?;
         }
         self.ensure_workspace_push(branch)?;
         if let Some(remote) = &branch.remote {
