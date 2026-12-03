@@ -15271,8 +15271,11 @@ impl BranchManager {
             let user_main = if definition.audience == "user"
                 && let Some(main) = self.lane(&state.name).main()
             {
-                let main = self.sealed_user_main(definition, &main, branch);
+                let main = self.sealed_user_main(definition, &main, branch)?;
                 self.refuse_plaintext_main(definition, &main)?;
+                // Encrypted, but perhaps to keys the owner no longer has,
+                // when encrypting it again failed for another reason.
+                self.refuse_stale(definition, &main, Some(branch))?;
                 true
             } else {
                 false

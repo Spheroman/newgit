@@ -652,14 +652,20 @@ impl BranchManager {
     /// place, and they stay on this machine, unsent, which is said. When it
     /// cannot be encrypted, `main` stays as it was and the sync's refusal
     /// ([`Self::refuse_plaintext_main`]) says why.
+    ///
+    /// The new history is built without moving `main`, then `main` moves
+    /// to it once, only if it is still at `main`: a `tracker merge` made in
+    /// another instance meanwhile is never overwritten (that is an error
+    /// here, and checkpointing again encrypts what it made), and a rebuild
+    /// that fails partway leaves `main` where it was.
     pub(super) fn sealed_user_main(
         &self,
         definition: &TrackerDefinition,
         main: &str,
         branch: &BranchInstance,
-    ) -> String {
+    ) -> Result<String> {
         if definition.audience != "user" || !definition.encrypted_to_audience() {
-            return main.to_owned();
+            return Ok(main.to_owned());
         }
         let known = self.remote_has(&definition.name);
         let plaintext = self
@@ -670,16 +676,28 @@ impl BranchManager {
             definition,
             main,
             Some(branch),
-            Branch::Main,
+            Branch::Unmoved,
             &format!("{}: `main`, encrypted to its audience", definition.name),
         ) {
             Ok(sealed) => sealed,
             Err(error) => {
                 self.note_reseal_failure(&definition.name, error.to_string());
-                return main.to_owned();
+                return Ok(main.to_owned());
             }
         };
-        if plaintext.is_some() && sealed != main {
+        if sealed == main {
+            return Ok(sealed);
+        }
+        if !self.lane(&definition.name).move_main(main, &sealed)? {
+            return Err(NewgitError::Encryption {
+                tracker: definition.name.clone(),
+                message: format!(
+                    "its `main` moved while it was being encrypted (it was {main}), so it is \
+                     left as it is now and nothing is sent; checkpoint again to encrypt it"
+                ),
+            });
+        }
+        if plaintext.is_some() {
             eprintln!(
                 "  `{name}`: its `main` ({main}) held plaintext from before it was encrypted; \
                  `main` is {sealed} now, the same content encrypted in a new history, and the \
@@ -687,7 +705,7 @@ impl BranchManager {
                 name = definition.name,
             );
         }
-        sealed
+        Ok(sealed)
     }
 
     /// Encrypt every shared tracker's `main` again, to its audience's

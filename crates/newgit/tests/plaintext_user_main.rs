@@ -71,9 +71,7 @@ fn main_of(fixture: &Fixture) -> String {
 /// Whether any object in any repo the remote holds has `needle` in it,
 /// whatever ref (or none) reaches it.
 fn anywhere_on_the_remote(fixture: &Fixture, needle: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir(&fixture.remote.repos) else {
-        return false;
-    };
+    let entries = std::fs::read_dir(&fixture.remote.repos).expect("the remote's repos");
     entries.flatten().any(|entry| {
         let repo = Utf8PathBuf::from_path_buf(entry.path()).expect("utf8");
         let objects = git(

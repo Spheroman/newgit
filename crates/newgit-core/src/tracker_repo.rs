@@ -124,6 +124,10 @@ pub enum Branch<'a> {
     Main,
     /// One instance's branch, by slug.
     Instance(&'a str),
+    /// No branch: the commit is made and pinned, and the caller moves a
+    /// branch to it once it has all of them ([`TrackerRepo::move_main`]),
+    /// so a chain that fails partway moves nothing.
+    Unmoved,
 }
 
 /// A pinned rev present in the store.
@@ -817,6 +821,16 @@ impl TrackerRepo {
             .collect())
     }
 
+    /// Move `main` from `from` to `to`, only if it is still at `from`:
+    /// whether it moved. `false` when something else moved `main`
+    /// meanwhile (a `tracker merge` in another instance), which is then
+    /// left as that made it.
+    pub fn move_main(&self, from: &str, to: &str) -> Result<bool> {
+        let from = self.commit_for(from)?;
+        let to = self.commit_for(to)?;
+        Ok(git(&self.git_dir, &["update-ref", &self.main_ref(), &to, &from]).is_ok())
+    }
+
     /// Move `main` to `rev` — what merging a tracker does for now.
     pub fn set_main(&self, rev: &str) -> Result<()> {
         let commit = self.commit_for(rev)?;
@@ -1165,10 +1179,13 @@ impl TrackerRepo {
         let rev = short(&commit);
         git(&self.git_dir, &["update-ref", &self.pin_ref(&rev), &commit])?;
         let branch = match at.branch {
-            Branch::Main => self.main_ref(),
-            Branch::Instance(slug) => self.instance_ref(slug),
+            Branch::Main => Some(self.main_ref()),
+            Branch::Instance(slug) => Some(self.instance_ref(slug)),
+            Branch::Unmoved => None,
         };
-        git(&self.git_dir, &["update-ref", &branch, &commit])?;
+        if let Some(branch) = branch {
+            git(&self.git_dir, &["update-ref", &branch, &commit])?;
+        }
 
         Ok(CaptureOutcome {
             rev,
