@@ -13547,7 +13547,6 @@ impl BranchManager {
             mains.push((merge.tracker.clone(), current, caught_up));
         }
 
-        let mut anchor = None;
         // What root is once this merge is in: its own commit, unless it
         // landed below root and root rolled up to something more.
         let mut landed_root = merged_root.clone();
@@ -13634,7 +13633,7 @@ impl BranchManager {
             // make each move is its call, not ours. Without the upload it
             // hands a write password for each tracker it may move.
             let begun = client.begin_merge(project_key, into, &base, &list, uploaded)?;
-            anchor = begun.anchor.clone();
+            let anchor = begun.anchor.clone();
             let credentials = begun.credentials;
             let writes = begun.writes;
             // What this merge may move: its password, or (sent already) none.
@@ -13704,7 +13703,7 @@ impl BranchManager {
             warnings.extend(landed.behind);
             // Where it landed is the finish's to say: `begin` cannot read
             // the merge's commits yet, which arrive after it.
-            anchor = landed.anchor.or(anchor);
+            let anchor = landed.anchor.or(anchor);
             // Merged on the remote onto what landed since this merge's base,
             // or landed below root and rolled up to (the Worker): root is
             // now the remote's, not this merge's own commit. Bring that
@@ -13831,7 +13830,6 @@ impl BranchManager {
             project_root,
             trackers,
             remote: client.map(|(_, project)| project),
-            anchor,
             server_merged,
         })
     }
@@ -18077,9 +18075,6 @@ pub struct MergeOutcome {
     pub remote: Option<String>,
     /// What happened to the project root after a merge into `main`.
     pub project_root: Option<String>,
-    /// Where it landed on the remote: the lowest tracker covering everything
-    /// it touched. Root, or a tracker the trackers above roll up to.
-    pub anchor: Option<String>,
     /// The branch moved on the remote since this merge's base, and the
     /// remote merged onto what it is now: `trackers` says what landed.
     pub server_merged: bool,

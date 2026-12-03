@@ -69,6 +69,8 @@ pub struct Pending {
     /// The trackers whose branches the finish may ask to move.
     writes: Vec<String>,
     anchor: String,
+    /// [`Begin::named`].
+    named: Option<String>,
     until: Instant,
 }
 
@@ -872,6 +874,11 @@ pub struct Begin {
     list: Option<List>,
     #[serde(default)]
     uploaded: bool,
+    /// What a merge the server makes calls the thing it merged, in the
+    /// title of each merge commit: ``Merge <named> into <branch>``. Only the
+    /// server sets it; a merger's own is named for its login.
+    #[serde(skip)]
+    named: Option<String>,
 }
 
 impl Begin {
@@ -882,7 +889,17 @@ impl Begin {
             base: Some(base),
             list: Some(list),
             uploaded: true,
+            named: None,
         }
+    }
+
+    /// Titled ``Merge <what> into <branch>`` where the server merges it,
+    /// instead of after the merger's login: a webhook pull's login is who
+    /// pushed, not what was merged.
+    #[must_use]
+    pub fn named(mut self, what: String) -> Self {
+        self.named = Some(what);
+        self
     }
 }
 
@@ -989,6 +1006,7 @@ pub fn begin_reading(
             target: list,
             writes: writes.clone(),
             anchor: anchor.clone(),
+            named: begin.named.clone(),
             until,
         },
     );
@@ -1486,6 +1504,11 @@ impl Attempt<'_> {
     ) -> ApiResult<Outcome> {
         let app = at.app;
         let login = &self.caller.login;
+        let what = self
+            .pending
+            .named
+            .clone()
+            .unwrap_or_else(|| format!("`{login}`"));
         let branch = self.branch;
         let mut steps = crate::trace::steps("merge.attempt");
         let db = app.db.lock();
@@ -1563,14 +1586,15 @@ impl Attempt<'_> {
             let theirs = Touch::meeting(&project, readers, login, self.base, &head, &mine)?;
             if mine.overlap(&theirs).is_none() {
                 let target = reparent::onto(
-                    &project, readers, login, branch, self.base, self.list, &head, &mine, &theirs,
-                    &mut made,
+                    &project, readers, login, &what, branch, self.base, self.list, &head, &mine,
+                    &theirs, &mut made,
                 )?;
                 (target, mine)
             } else {
                 *runs += 1;
                 let merged = crate::server_merge::merge(
-                    &project, readers, composer, login, branch, self.base, &head, self.list, &seen,
+                    &project, readers, composer, login, &what, branch, self.base, &head, self.list,
+                    &seen,
                 )?;
                 made = merged.made;
                 let ours = Touch::between(&project, readers, login, &head, &merged.list)?;
@@ -1630,7 +1654,8 @@ impl Attempt<'_> {
                 return Ok(Outcome::Lost(Some(ours)));
             }
             let target = reparent::onto(
-                &project, readers, login, branch, &head, &target, &now, &ours, &theirs, &mut made,
+                &project, readers, login, &what, branch, &head, &target, &now, &ours, &theirs,
+                &mut made,
             )?;
             let landing = self.lands(&project, readers, &now, &target)?;
             (target, landing)
