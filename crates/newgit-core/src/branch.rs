@@ -63,6 +63,12 @@ pub struct BranchInstance {
     /// succeeded yet (it is retried at the next checkpoint).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteBinding>,
+    /// Where this instance was registered before the project moved to
+    /// another remote (`newgit remote add --url`, #494). Moving back
+    /// registers it there again, which takes that instance back rather than
+    /// being refused because the name is taken.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved_off: Vec<RemoteBinding>,
     /// On the remote, only its owner sees it — its record, checkpoints, and
     /// forks — until its work is merged (`newgit spawn --private`): an
     /// embargo, for work the rest of the project must not see yet.
@@ -249,6 +255,7 @@ impl BranchInstance {
             saved_copies: Vec::new(),
             created_at: now,
             remote: None,
+            moved_off: Vec::new(),
             updated_at: now,
         })
     }

@@ -245,6 +245,9 @@ impl BranchManager {
             // as this one.
             if let Some(token) = crate::remote::workspace_token(&workspace)? {
                 crate::remote::write_private(&state.join("token"), &token)?;
+                if let Some(url) = crate::remote::workspace_token_url(&workspace)? {
+                    crate::remote::write_private(&state.join("token-url"), &url)?;
+                }
             }
             // Last, right before the move: nothing may have come to sit in
             // the directory since the first look.
@@ -593,7 +596,7 @@ impl BranchManager {
     /// What an eviction keeps beside the instance's state: `saved.json`
     /// ([`EvictState`]), the workspace's `.git/config` and hooks, and its
     /// remote token.
-    fn evict_state_dir(&self, branch: &BranchInstance) -> Utf8PathBuf {
+    pub(super) fn evict_state_dir(&self, branch: &BranchInstance) -> Utf8PathBuf {
         self.store.instance_state_dir(&branch.slug).join("evicted")
     }
 
@@ -1107,12 +1110,21 @@ impl BranchManager {
             self.apply_sparse_to(branch, true)?;
         }
         self.ensure_workspace_excludes(branch)?;
+        // The saved token comes back only to an instance still registered
+        // on the remote that minted it: one the project moved away from has
+        // no binding, and registers on the new remote at its next
+        // checkpoint instead.
         let state = self.evict_state_dir(branch);
-        if let Ok(token) = std::fs::read_to_string(state.join("token")) {
-            crate::remote::write_private(
-                &crate::remote::workspace_token_path(&workspace),
-                token.trim(),
-            )?;
+        if let (Some(link), Some(_), Ok(token)) = (
+            &self.remote,
+            &branch.remote,
+            std::fs::read_to_string(state.join("token")),
+        ) {
+            let minted_by = std::fs::read_to_string(state.join("token-url"))
+                .map_or_else(|_| link.url.clone(), |url| url.trim().to_owned());
+            if minted_by.trim_end_matches('/') == link.url.trim_end_matches('/') {
+                crate::remote::write_workspace_token(&workspace, &minted_by, token.trim())?;
+            }
         }
         self.ensure_workspace_push(branch)?;
         if let Some(remote) = &branch.remote {
@@ -1159,6 +1171,13 @@ impl BranchManager {
             &saved.git,
             &state,
         )?);
+        // The saved config may name a remote the project has since moved
+        // off: Git never asks newgit for a password to that one.
+        GitSource::workspace_forget_credential_helpers(
+            &workspace,
+            self.remote.as_ref().map(|link| link.url.as_str()),
+            &format!("!{} credential", sh_quote(&newgit_program())),
+        )?;
         crate::evict::pause_point("restore-after-git");
         crate::evict::fail_point("restore-after-git")?;
         warnings.extend(crate::evict::reapply_files(&workspace, &saved.files));

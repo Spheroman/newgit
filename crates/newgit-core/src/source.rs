@@ -846,38 +846,33 @@ impl GitSource {
         Ok(())
     }
 
-    /// Undo [`Self::workspace_use_credential_helper`] for `url`'s host: its
-    /// `credential.<host>` section, when every helper in it is newgit's (or
-    /// the empty entry newgit writes first). A section someone wrote by hand
-    /// is left alone. Whether one was removed.
-    pub fn workspace_forget_credential_helper(workspace: &Utf8Path, url: &str) -> Result<bool> {
-        let Some(host) = credential_host(url) else {
-            return Ok(false);
-        };
-        let section = format!("credential.{host}");
-        let Ok(helpers) = run_git(&[
-            "-C",
-            workspace.as_str(),
-            "config",
-            "--get-all",
-            &format!("{section}.helper"),
-        ]) else {
-            return Ok(false);
-        };
-        let newgits = helpers.lines().all(|helper| {
-            helper.is_empty() || (helper.starts_with('!') && helper.ends_with(" credential"))
-        });
-        if !newgits {
-            return Ok(false);
+    /// Undo [`Self::workspace_use_credential_helper`] for every host but
+    /// `keep`'s (every host, given none), in the workspace's own
+    /// `.git/config`: so Git never asks newgit for a password to a remote
+    /// this workspace is not linked to. The hosts it was undone for.
+    pub fn workspace_forget_credential_helpers(
+        workspace: &Utf8Path,
+        keep: Option<&str>,
+        helper: &str,
+    ) -> Result<Vec<String>> {
+        forget_credential_helpers(
+            &["-C", workspace.as_str(), "config", "--local"],
+            keep,
+            helper,
+        )
+    }
+
+    /// [`Self::workspace_forget_credential_helpers`] for a saved copy of a
+    /// workspace's `.git/config` (an evicted workspace's).
+    pub fn config_file_forget_credential_helpers(
+        file: &Utf8Path,
+        keep: Option<&str>,
+        helper: &str,
+    ) -> Result<Vec<String>> {
+        if !file.is_file() {
+            return Ok(Vec::new());
         }
-        run_git(&[
-            "-C",
-            workspace.as_str(),
-            "config",
-            "--remove-section",
-            &section,
-        ])?;
-        Ok(true)
+        forget_credential_helpers(&["config", "--file", file.as_str()], keep, helper)
     }
 
     /// Live HEAD of a workspace clone, short form.
@@ -2390,6 +2385,52 @@ pub fn auth_env(auth: Option<&str>) -> Vec<(String, String)> {
         return Vec::new();
     };
     config_env(&[("http.extraHeader", header), ("credential.helper", "")])
+}
+
+/// Remove exactly what [`GitSource::workspace_use_credential_helper`]
+/// wrote — `helper` itself, the empty entry before it, and `useHttpPath` —
+/// from each `credential.<host>` section whose host is not `keep`'s and
+/// that holds `helper`. Anything else in a section (a helper or key written
+/// by hand) stays. `config` is the `git config` invocation naming one file.
+fn forget_credential_helpers(
+    config: &[&str],
+    keep: Option<&str>,
+    helper: &str,
+) -> Result<Vec<String>> {
+    let keep = keep.and_then(credential_host);
+    let mut args = config.to_vec();
+    args.extend(["-z", "--get-regexp", r"^credential\..+\.helper$"]);
+    // Nothing matching is an error (status 1): nothing to undo.
+    let listed = run_git(&args).unwrap_or_default();
+    let mut hosts: Vec<String> = Vec::new();
+    for entry in listed.split('\0').filter(|entry| !entry.is_empty()) {
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+        let Some(host) = key
+            .strip_prefix("credential.")
+            .and_then(|rest| rest.strip_suffix(".helper"))
+        else {
+            continue;
+        };
+        if value == helper
+            && keep.as_deref() != Some(host)
+            && !hosts.iter().any(|known| known == host)
+        {
+            hosts.push(host.to_owned());
+        }
+    }
+    for host in &hosts {
+        let unset = |key: &str, value: &str| {
+            let mut args = config.to_vec();
+            let key = format!("credential.{host}.{key}");
+            args.extend(["--fixed-value", "--unset-all", &key, value]);
+            run_git(&args).map(drop)
+        };
+        unset("helper", helper)?;
+        // Absent (status 5) is fine: someone removed it already.
+        let _ = unset("helper", "");
+        let _ = unset("useHttpPath", "true");
+    }
+    Ok(hosts)
 }
 
 /// The `scheme://host[:port]` Git keys credential config on, for an http(s)

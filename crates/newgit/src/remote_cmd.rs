@@ -251,27 +251,31 @@ fn add(url: Option<String>, project: Option<String>, json: bool) -> Result<()> {
     // same name) has none of what this machine sent before.
     manager.forget_what_the_remote_has()?;
     manager.route_project_root()?;
-    let moved = match &moved_from {
-        Some(old) => Some(manager.moved_from(&old.url)?),
-        None => None,
-    };
+    // Every time, not only when `[remote]` named another remote: an
+    // interrupted move, or `remote delete` then `remote add`, is finished
+    // here, judged from each instance's binding.
+    let relinked = manager.forget_other_remotes(&endpoint)?;
+    let instances: Vec<&str> = relinked
+        .instances
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
 
     if json {
-        let moved_json = moved_from.as_ref().zip(moved.as_ref()).map(|(old, moved)| {
-            serde_json::json!({
-                "url": old.url, "project": old.project,
-                "instances": moved.instances, "warnings": moved.warnings,
-            })
-        });
         println!(
             "{}",
             serde_json::json!({
                 "url": url, "project": key, "endpoint": endpoint,
                 "created": created.is_some(), "main": created,
-                "moved_from": moved_json,
+                "moved_from": moved_from.as_ref().map(|old| serde_json::json!({
+                    "url": old.url, "project": old.project,
+                })),
+                "instances_moved": instances,
+                "credentials_removed": relinked.credentials_removed,
+                "warnings": relinked.warnings,
             })
         );
-        return Ok(());
+        return unfinished(&url, &relinked.warnings);
     }
     if let Some(list) = &created {
         println!("Created `{key}` on {url}, with one repo per tracker in Git");
@@ -284,7 +288,13 @@ fn add(url: Option<String>, project: Option<String>, json: bool) -> Result<()> {
         println!("Linked to `{key}` on {url}");
         println!("  clone: git clone {endpoint}");
     }
-    if let Some((old, moved)) = moved_from.as_ref().zip(moved.as_ref()) {
+    let forgot_hosts = (!relinked.credentials_removed.is_empty()).then(|| {
+        format!(
+            " ({}'s credential helper is gone from .git/config)",
+            relinked.credentials_removed.join(", ")
+        )
+    });
+    if let Some(old) = &moved_from {
         let old_name = old.project.as_deref().unwrap_or("the project");
         println!(
             "  moved from `{old_name}` on {}, reading nothing from it and changing nothing there:",
@@ -295,28 +305,27 @@ fn add(url: Option<String>, project: Option<String>, json: bool) -> Result<()> {
         } else {
             println!("    brought:    this machine's work, which reaches `{key}` as it syncs");
         }
-        if !moved.instances.is_empty() {
-            println!(
-                "    instances:  {} — each registers here at its next checkpoint",
-                moved.instances.join(", ")
-            );
-        }
         println!(
             "    left there: what only {} has — its checkpoints, instances, and branches but \
              `main`, every member's per-user trackers, and any of its `main` not pulled here",
             old.url
         );
-        if moved.credentials_removed {
-            println!(
-                "    origin:     {endpoint} (and {}'s credential helper is gone from .git/config)",
-                old.url
-            );
-        } else {
-            println!("    origin:     {endpoint}");
-        }
-        for warning in &moved.warnings {
-            println!("    warning:    {warning}");
-        }
+        println!(
+            "    origin:     {endpoint}{}",
+            forgot_hosts.unwrap_or_default()
+        );
+    } else if let Some(forgot) = forgot_hosts {
+        println!("  origin: {endpoint}{forgot}");
+    }
+    if !instances.is_empty() {
+        println!(
+            "  instances registered on another remote: {} — each registers here at its next \
+             checkpoint, and none sends that remote's token here",
+            instances.join(", ")
+        );
+    }
+    for warning in &relinked.warnings {
+        println!("  warning: {warning}");
     }
     if created.is_some() || moved_from.is_some() {
         println!(
@@ -325,7 +334,25 @@ fn add(url: Option<String>, project: Option<String>, json: bool) -> Result<()> {
     } else {
         println!("  wrote [remote] to .newgit/config.toml");
     }
-    Ok(())
+    unfinished(&url, &relinked.warnings)
+}
+
+/// `remote add` is not finished while an instance is still bound to another
+/// remote: said loudly, with how to finish it.
+fn unfinished(url: &str, warnings: &[String]) -> Result<()> {
+    if warnings.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "{} still bound to another remote (above); once that is fixed, run `newgit remote add \
+         --url {url}` again to finish moving {}",
+        if warnings.len() == 1 {
+            "an instance is"
+        } else {
+            "instances are"
+        },
+        if warnings.len() == 1 { "it" } else { "them" },
+    )
 }
 
 /// `newgit clone <owner>/<name> [dir]`: root's whole history and each commit
@@ -1253,7 +1280,6 @@ pub fn credential(operation: &str) -> Result<()> {
     let path = fields.get("path").cloned().unwrap_or_default();
     let cwd = crate::current_dir()?;
     let url = url_here(None);
-    let workspace = remote::enclosing_workspace_token(&cwd)?;
 
     // The project's Git endpoint, `<owner>/<project>.git`: the password is
     // your newgit token itself — the workspace's own inside a workspace — and
@@ -1270,10 +1296,21 @@ pub fn credential(operation: &str) -> Result<()> {
         .next()
         .unwrap_or_default()
         .to_owned();
-    let on_remote_host = fields.get("host").is_some_and(|host| *host == remote_host);
+    // Only ever for the host of the remote this project is linked to: a
+    // helper Git still has for another host (a project that moved, and
+    // config something left behind) is never answered, so no remote's
+    // credentials reach another.
+    let on_remote_host = fields.get("host").is_some_and(|host| *host == remote_host)
+        && fields
+            .get("protocol")
+            .is_none_or(|protocol| url.starts_with(&format!("{protocol}://")));
+    if !on_remote_host {
+        return Ok(());
+    }
+    let workspace = remote::enclosing_workspace_token(&cwd, &url)?;
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     let endpoint_path = matches!(parts.as_slice(), [owner, project] if project.ends_with(".git") && !owner.contains('.'));
-    if endpoint_path || (path.is_empty() && on_remote_host) {
+    if endpoint_path || path.is_empty() {
         let token = match workspace {
             Some((_, token)) => token,
             None => {

@@ -65,7 +65,7 @@ use run_logs::{last_action_log, last_log_line};
 mod pull_request;
 pub use pull_request::PullRequestSpec;
 mod relink;
-pub use relink::MovedFrom;
+pub use relink::Relinked;
 mod stale_render;
 pub use stale_render::{PossiblyStale, StaleRender};
 mod stale_definition;
@@ -4463,11 +4463,19 @@ impl BranchManager {
         if branch.remote.is_some() {
             return Ok(());
         }
+        // Registered there before the project moved away and back: the
+        // instance there is this one, taken back rather than refused.
+        let endpoint = link.endpoint();
+        let adopt = branch
+            .moved_off
+            .iter()
+            .any(|left| left.project == link.project && left.endpoint == endpoint);
         let registered = link.connect(Acting::Login)?.register_instance(
             &link.project,
             &branch.slug,
             &branch.source_rev,
             branch.private,
+            adopt,
         )?;
         // Never assume it: a remote that does not know private instances
         // registers a public one. Stopping here keeps every sync of this
@@ -4479,14 +4487,14 @@ impl BranchManager {
                 link.project, branch.name
             )));
         }
-        crate::remote::write_private(
-            &crate::remote::workspace_token_path(&branch.workspace_path),
-            &registered.token,
-        )?;
+        crate::remote::write_workspace_token(&branch.workspace_path, &link.url, &registered.token)?;
         branch.remote = Some(RemoteBinding {
             project: link.project.clone(),
             endpoint: registered.endpoint.clone(),
         });
+        branch
+            .moved_off
+            .retain(|left| left.project != link.project || left.endpoint != endpoint);
         branch.updated_at = Utc::now();
         self.store.save_branch_record(branch)?;
         // `origin` now fetches the endpoint, and Git asks newgit for the
