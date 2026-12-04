@@ -3,7 +3,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Args, Parser, Subcommand};
 use newgit_core::branch::{BranchInstance, ResourceBinding, ResourceStatus, branch_slug};
 use newgit_core::checkpoint::CheckpointReason;
-use newgit_core::cleanup::{ArchivedCheckpoints, HookDetail, HookOutcome};
+use newgit_core::cleanup::{ArchivedCheckpoints, FinalizedRemote, HookDetail, HookOutcome};
 use newgit_core::deposit_diff::{DepositDiff, FileChange, escape_control};
 use newgit_core::export::{ExportFilter, Reason};
 use newgit_core::export_target::declared_in;
@@ -5284,6 +5284,20 @@ fn cleanup(dry_run: bool, purge_archived: bool) -> Result<()> {
         match &instance.archived_record {
             Some(path) => println!("  record archived at {path}"),
             None => println!("  record would be archived"),
+        }
+        match &instance.remote {
+            Some(FinalizedRemote::Removed { project }) => println!(
+                "  remote:    removed from {project}; its forks deleted and its token revoked"
+            ),
+            Some(FinalizedRemote::WouldRemove { project }) => {
+                println!("  remote:    would be removed from {project}")
+            }
+            Some(FinalizedRemote::Left { project, error }) => println!(
+                "  remote:    could not remove it from {project} ({error}); its forks and token \
+                 remain there until the next `newgit spawn {}` removes them",
+                instance.name
+            ),
+            None => {}
         }
     }
     for workspace in &outcome.orphan_workspaces {

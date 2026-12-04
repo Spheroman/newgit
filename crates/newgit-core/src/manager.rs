@@ -13,8 +13,9 @@ use crate::checkpoint::{
     RecoveryRecord, ResourceState, RestoreFailure, SourceState, TrackerState,
 };
 use crate::cleanup::{
-    ArchivedCheckpoints, CleanupOutcome, FinalizedInstance, HookDetail, HookOutcome, PrunedInstall,
-    PrunedRev, PurgedCheckpoints, SnapshotRoots, may_tear_down, orphan_workspaces,
+    ArchivedCheckpoints, CleanupOutcome, FinalizedInstance, FinalizedRemote, HookDetail,
+    HookOutcome, PrunedInstall, PrunedRev, PurgedCheckpoints, SnapshotRoots, may_tear_down,
+    orphan_workspaces,
 };
 use crate::config::ProjectConfig;
 use crate::deposit_diff::{DepositDiff, diff_deposits};
@@ -4461,7 +4462,12 @@ impl BranchManager {
         if branch.remote.is_some() {
             return Ok(());
         }
-        let registered = link.connect(Acting::Login)?.register_instance(
+        let remote = link.connect(Acting::Login)?;
+        // An earlier instance of the name that `cleanup` finished while the
+        // remote could not be reached is still registered there: taken off
+        // first, or registering this one is refused (409).
+        self.finish_remote_removal(remote.as_ref(), link, branch)?;
+        let registered = remote.register_instance(
             &link.project,
             &branch.slug,
             &branch.source_rev,
@@ -9911,6 +9917,98 @@ impl BranchManager {
         })
     }
 
+    /// Take `branch`, finished with no workspace, off `project` on the
+    /// remote, as `remove` does: its forks deleted, its token revoked, its
+    /// name free there. Gone already is removed.
+    ///
+    /// `remove` checkpoints the workspace first, so nothing it deletes on
+    /// the remote is held only there. With the workspace gone nothing can
+    /// be checkpointed, so this asks instead: when the remote's head for
+    /// the instance is in no checkpoint, branch, or tag here (purged, or
+    /// deleted by hand), the remote holds the only copy, and it is left
+    /// there ([`OffRemote::Unheld`], saying how to bring it here).
+    fn remove_finished_from_remote(
+        &self,
+        remote: &dyn Remote,
+        project: &str,
+        branch: &BranchInstance,
+    ) -> Result<OffRemote> {
+        let slug = &branch.slug;
+        let instance = match remote.instance(project, slug) {
+            Ok(instance) => instance,
+            Err(NewgitError::Remote { status: 404, .. }) => return Ok(OffRemote::Removed),
+            Err(error) => return Err(error),
+        };
+        if let Some(head) = instance.head_rev.as_deref().filter(|head| !head.is_empty()) {
+            let held = crate::source::refs_containing_in(
+                self.source.root(),
+                head,
+                &["refs/heads", "refs/tags", "refs/newgit/checkpoints"],
+            )
+            .is_ok_and(|refs| !refs.is_empty());
+            if !held {
+                let id = remote
+                    .checkpoints(project, Some(slug))
+                    .ok()
+                    .and_then(|list| {
+                        list.into_iter()
+                            .rev()
+                            .find(|found| found.record["source"]["head_rev"].as_str() == Some(head))
+                            .map(|found| found.id)
+                    });
+                let bring = match id {
+                    Some(id) => format!(
+                        "`newgit spawn <new-name> --from-checkpoint {slug}/{id}` brings it here"
+                    ),
+                    None => "spawning one of its checkpoints there brings it here".to_owned(),
+                };
+                return Ok(OffRemote::Unheld(format!(
+                    "{project} holds work of the earlier `{}` at {}, which no checkpoint, \
+                     branch, or tag here holds, so taking it off the remote would delete the \
+                     only copy. {bring}",
+                    branch.name,
+                    &head[..head.len().min(8)],
+                )));
+            }
+        }
+        match remote.remove_instance(project, slug) {
+            Ok(()) | Err(NewgitError::Remote { status: 404, .. }) => Ok(OffRemote::Removed),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Take off the remote an earlier instance of `branch`'s name that
+    /// `cleanup` finished while the remote could not be reached, if there
+    /// is one: what `cleanup` would have done, its refusal included.
+    fn finish_remote_removal(
+        &self,
+        remote: &dyn Remote,
+        link: &RemoteLink,
+        branch: &BranchInstance,
+    ) -> Result<()> {
+        let path = remote_removal_path(&self.store.paths().project_root, &branch.slug);
+        let Some(pending) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<PendingRemoval>(&text).ok())
+        else {
+            return Ok(());
+        };
+        // Left on a remote this project no longer uses: no name to free here.
+        if pending.project != link.project {
+            return Ok(());
+        }
+        match self.remove_finished_from_remote(remote, &pending.project, branch)? {
+            OffRemote::Removed => {
+                let _ = std::fs::remove_file(&path);
+                Ok(())
+            }
+            OffRemote::Unheld(why) => Err(NewgitError::Unsupported(format!(
+                "the name is still registered there: {why}, and the next checkpoint registers \
+                 this one"
+            ))),
+        }
+    }
+
     /// The most recent checkpointed state reference for one resource, which
     /// is what a cleanup hook's `{{state_ref}}` means: the handle newgit last
     /// recorded. Deposited content resolves to its path, like restore, and a
@@ -9975,6 +10073,48 @@ impl BranchManager {
                 Err(error) => return Err(error),
             };
             let branch = &branch;
+            // Off the remote too, as `remove` does, so the name is free there
+            // as well as here (#529). First, while nothing is torn down: the
+            // one refusal (the remote holds work nothing here does) leaves
+            // the instance as it is.
+            let remote = match (&self.remote, &branch.remote) {
+                (Some(_), Some(binding)) if dry_run => Some(FinalizedRemote::WouldRemove {
+                    project: binding.project.clone(),
+                }),
+                (Some(link), Some(binding)) => {
+                    let off = link.connect(Acting::Login).and_then(|remote| {
+                        self.remove_finished_from_remote(remote.as_ref(), &binding.project, branch)
+                    });
+                    let pending =
+                        remote_removal_path(&self.store.paths().project_root, &branch.slug);
+                    match off {
+                        Ok(OffRemote::Removed) => {
+                            let _ = std::fs::remove_file(&pending);
+                            Some(FinalizedRemote::Removed {
+                                project: binding.project.clone(),
+                            })
+                        }
+                        Ok(OffRemote::Unheld(why)) => {
+                            outcome.warnings.push(format!(
+                                "not finishing `{}`, whose workspace is gone: {why}, and \
+                                 `newgit cleanup` then finishes it",
+                                branch.name
+                            ));
+                            continue;
+                        }
+                        // Finished here all the same; the next `spawn` of
+                        // the name takes it off before it registers.
+                        Err(error) => {
+                            write_remote_removal(&pending, &binding.project)?;
+                            Some(FinalizedRemote::Left {
+                                project: binding.project.clone(),
+                                error: error.to_string(),
+                            })
+                        }
+                    }
+                }
+                _ => None,
+            };
             let hooks = self.run_cleanup_hooks(branch, dry_run, &BTreeMap::new())?;
             let archived_record = if dry_run {
                 None
@@ -9984,6 +10124,11 @@ impl BranchManager {
                     std::fs::remove_dir_all(&state_dir)
                         .map_err(|source| NewgitError::io(state_dir, source))?;
                 }
+                // Where its forks were, as `remove` forgets them.
+                let forks = forks_dir(&self.store.paths().project_root, &branch.slug);
+                if forks.exists() {
+                    let _ = std::fs::remove_dir_all(&forks);
+                }
                 Some(self.store.archive_branch_record(branch)?)
             };
             outcome.finalized.push(FinalizedInstance {
@@ -9991,6 +10136,7 @@ impl BranchManager {
                 workspace: branch.workspace_path.clone(),
                 hooks,
                 archived_record,
+                remote,
             });
         }
 
@@ -18615,6 +18761,41 @@ struct Outgoing {
     location: Vec<String>,
     refspecs: Vec<String>,
     fork: bool,
+}
+
+/// What [`BranchManager::remove_finished_from_remote`] did.
+enum OffRemote {
+    /// Off the remote, or never there.
+    Removed,
+    /// Left there: the remote holds work nothing here does. Why, and how
+    /// to bring it here, for a reader.
+    Unheld(String),
+}
+
+/// Where this machine remembers that an instance `slug` was finished by
+/// `cleanup` while still registered on the remote, which could not be
+/// reached: the next registration of the name takes it off first.
+fn remote_removal_path(project_root: &Utf8Path, slug: &str) -> Utf8PathBuf {
+    project_root
+        .join(".newgit/local/remote-removals")
+        .join(format!("{slug}.json"))
+}
+
+/// The project a finished instance is still registered on.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PendingRemoval {
+    project: String,
+}
+
+fn write_remote_removal(path: &Utf8Path, project: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| NewgitError::io(parent, source))?;
+    }
+    let text = serde_json::to_string(&PendingRemoval {
+        project: project.to_owned(),
+    })
+    .expect("a string serializes");
+    std::fs::write(path, text).map_err(|source| NewgitError::io(path, source))
 }
 
 /// Where this machine remembers instance `slug`'s forks on the remote.

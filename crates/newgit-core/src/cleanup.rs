@@ -119,6 +119,21 @@ pub struct FinalizedInstance {
     pub hooks: Vec<HookOutcome>,
     /// Where the binding record was archived to; None under `--dry-run`.
     pub archived_record: Option<Utf8PathBuf>,
+    /// What became of it on the project's remote, when it was registered
+    /// there: taken off, as `remove` does, so the name is free there too.
+    pub remote: Option<FinalizedRemote>,
+}
+
+/// A finished instance on the project's remote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FinalizedRemote {
+    /// Removed from `project`: its forks deleted, its token revoked.
+    Removed { project: String },
+    /// `--dry-run`: would be removed from `project`.
+    WouldRemove { project: String },
+    /// `project` could not be reached or refused (`error`): it is still
+    /// registered there, and removed before the name registers again.
+    Left { project: String, error: String },
 }
 
 /// One resource's cleanup hook, and why it did or did not run.

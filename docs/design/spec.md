@@ -1714,6 +1714,19 @@ reports exactly what a real run would do. It:
   hooks, deletes their runtime state, and archives their records, freeing
   their names. It leaves their source branches alone: a garbage collector
   deleting branches is a surprise in a way an explicit `remove` is not.
+  A workspace deleted by hand is a normal end for an instance, so the name
+  it frees is free on the remote too, the same as after `remove`
+  ([#529](https://github.com/Spheroman/newgit/issues/529)): it takes the
+  instance off the remote (its forks deleted, its token revoked) and
+  forgets where its forks were. `remove` checkpoints first, so nothing it
+  deletes there is held only there; with no workspace, `cleanup` asks the
+  remote for the instance's head instead, and when no checkpoint, branch,
+  or tag here holds it, the remote has the only copy: that instance is not
+  finished, on either side, and the warning names the checkpoint to spawn
+  to bring the work here. When the remote can't be reached it finishes
+  locally all the same, says what it left there, and remembers it
+  (`.newgit/local/remote-removals/`): the next registration of the name
+  takes it off first, with the same check.
 - **deletes unclaimed workspace directories**, but only ones carrying a
   newgit workspace marker or empty. A configured workspace root might point
   somewhere shared, and "newgit deleted a directory it did not create" is
