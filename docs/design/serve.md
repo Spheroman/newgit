@@ -452,7 +452,10 @@ Resolved loudly; each is reversible.
      gets one merge commit, the head's commit first and the merger's
      second, as GitHub's merge button does, holding only that tracker's
      tree and pins and the stock message ``Merge `<login>` into
-     <branch>``, by the merger. Refused (409) only for a real conflict,
+     <branch>``, by the merger. A webhook pull's merge says what it merged
+     instead, since its login is only who pushed: ``Merge `<target>`
+     (<owner>/<repo> <branch> @ <commit>) into <branch>``, the commit
+     abbreviated to eight characters. Refused (409) only for a real conflict,
      naming each file in trackers the merger may read and saying only
      that there are others, not how many ("one or more files in trackers
      you cannot read"); the client then merges

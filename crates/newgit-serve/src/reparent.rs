@@ -342,6 +342,7 @@ pub fn onto(
     project: &ProjectContext<'_>,
     readers: &mut Readers,
     login: &str,
+    what: &str,
     branch: &str,
     head: &List,
     target: &List,
@@ -359,6 +360,7 @@ pub fn onto(
             made,
         },
         login,
+        what,
         branch,
         stamp,
         [head, target, now],
@@ -369,7 +371,8 @@ pub fn onto(
 /// The merge that made `target` from `head` (what `ours` says it changed),
 /// re-made on `now`, which another landing moved `head` to and changed only
 /// what `theirs` says, which does not overlap `ours`. Each tracker both
-/// moved gets a new commit by `login`, first parent `now`'s commit: its
+/// moved gets a new commit by `login` merging `what` (the stock message's
+/// subject), first parent `now`'s commit: its
 /// tree is `now`'s with `ours`' own paths set as `target` has them and each
 /// pin `target` moved set to what lands for that child. Its other parents
 /// are the merge commit's (the merger's commit), or the merger's commit
@@ -377,6 +380,7 @@ pub fn onto(
 pub fn remake(
     landings: &mut dyn Landings,
     login: &str,
+    what: &str,
     branch: &str,
     stamp: i64,
     [head, target, now]: [&List; 3],
@@ -399,7 +403,7 @@ pub fn remake(
         .collect();
     both.sort_by_key(|tracker| std::cmp::Reverse(depth(tracker)));
     let by = format!("{login} <{login}@users.noreply.github.com> {stamp} +0000");
-    let message = format!("Merge `{login}` into {branch}\n");
+    let message = format!("Merge {what} into {branch}\n");
     for tracker in both {
         let paths = &ours.trackers[tracker].paths;
         let made_it = landings.made(tracker, &target[tracker]);

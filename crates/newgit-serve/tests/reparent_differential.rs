@@ -362,6 +362,7 @@ fn check(repo: &mut Repo, base: &State, head: &State, list: &State) -> Result<Ve
     let target = remake(
         &mut Here(Objects::open(&dir).expect("objects")),
         "ana",
+        "`ana`",
         "main",
         0,
         [&b, &l, &h],

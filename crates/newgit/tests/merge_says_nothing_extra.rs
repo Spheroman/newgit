@@ -1,6 +1,7 @@
-//! A merge that lands below root says where, and that root rolls up to it
-//! (docs/design/anchoring.md, build order step 4). A remote from before
-//! anchors says nothing, and neither does the merge.
+//! A merge that landed below root says nothing about where, whatever the
+//! remote reports as its anchor (#496). "The trackers above it roll up to
+//! it" described the Worker's anchoring; on `newgit serve` a landing is one
+//! transaction and nothing rolls up later.
 //!
 //! New tests live in their own file per AGENTS.md's "Working in parallel".
 
@@ -16,23 +17,26 @@ fn merge_once(fixture: &Fixture, work: &str) -> String {
 }
 
 #[test]
-fn a_merge_landed_below_root_says_where() {
+fn a_merge_landed_below_root_does_not_say_trackers_roll_up() {
     let (_guard, temp) = tempdir();
     let fixture = setup(&temp);
     fixture.remote.state.lock().expect("state").anchor = Some("t3code__repos".to_owned());
     let merged = merge_once(&fixture, "one\n");
-    assert!(
-        merged.contains("landed at `t3code/repos`; the trackers above it roll up to it"),
-        "{merged}"
-    );
+    assert!(merged.contains("Merged `"), "{merged}");
+    assert!(!merged.contains("roll up"), "{merged}");
+    assert!(!merged.contains("landed at"), "{merged}");
 }
 
 #[test]
-fn a_merge_at_root_says_nothing_of_anchors() {
+fn a_merge_at_root_or_from_a_remote_without_anchors_says_the_same() {
     let (_guard, temp) = tempdir();
     let fixture = setup(&temp);
     fixture.remote.state.lock().expect("state").anchor = Some("root".to_owned());
-    assert!(!merge_once(&fixture, "one\n").contains("landed at"));
+    let at_root = merge_once(&fixture, "one\n");
     fixture.remote.state.lock().expect("state").anchor = None;
-    assert!(!merge_once(&fixture, "two\n").contains("landed at"));
+    let none = merge_once(&fixture, "two\n");
+    for merged in [&at_root, &none] {
+        assert!(!merged.contains("roll up"), "{merged}");
+        assert!(!merged.contains("landed at"), "{merged}");
+    }
 }
