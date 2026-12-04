@@ -45,6 +45,14 @@ struct State {
     branches: BTreeMap<String, BTreeMap<String, Value>>,
     /// Instance name → the trackers in Git it forked.
     forks: BTreeMap<String, Vec<String>>,
+    /// Registered instances: like the real remote, a name is registered
+    /// once, until it is removed (409 again before then).
+    instances: std::collections::BTreeSet<String>,
+    /// Instance name → its head, as checkpoints move it.
+    heads: BTreeMap<String, String>,
+    /// Failure injection: answer instance removals with a 503, as a remote
+    /// that is down would.
+    fail_instance_removals: bool,
     checkpoints: BTreeMap<(String, String), Value>,
     /// Who checkpointed what, for `createdBy`.
     checkpoint_authors: BTreeMap<(String, String), String>,
@@ -447,8 +455,9 @@ fn route(
     let credential = |repo: &str| json!({ "repo": repo, "remote": repo_url(repo), "username": "x", "password": "pw", "expires_at": "2099-01-01T00:00:00Z" });
     let instance_json = |state: &State, owner: &str, name: &str| {
         json!({
-            "name": name, "owner": owner, "agent": null, "baseRev": "x", "headRev": null,
+            "name": name, "owner": owner, "agent": null, "baseRev": "x",
             "forks": state.forks.get(name).cloned().unwrap_or_default(),
+            "headRev": state.heads.get(name),
             "private": state.private.contains(name),
         })
     };
@@ -703,6 +712,12 @@ fn route(
         }
         ("POST", ["v1", "projects", owner, project, "instances"]) => {
             let name = body["name"].as_str().unwrap_or_default();
+            if !state.instances.insert(name.to_owned()) {
+                return (
+                    409,
+                    json!({ "error": format!("instance `{name}` already exists in {owner}/{project}") }),
+                );
+            }
             if body["private"].as_bool() == Some(true) && !state.ignores_private {
                 state.private.insert(name.to_owned());
             }
@@ -762,7 +777,17 @@ fn route(
         ("GET", ["v1", "projects", _, _, "instances", name]) => {
             (200, instance_json(&state, &caller, name))
         }
+        ("DELETE", ["v1", "projects", _, _, "instances", _]) if state.fail_instance_removals => {
+            (503, json!({ "error": "the remote is down" }))
+        }
         ("DELETE", ["v1", "projects", owner, project, "instances", name]) => {
+            state.heads.remove(*name);
+            if !state.instances.remove(*name) {
+                return (
+                    404,
+                    json!({ "error": format!("no instance `{name}` in {owner}/{project}") }),
+                );
+            }
             for tracker in state.forks.remove(*name).unwrap_or_default() {
                 let _ = std::fs::remove_dir_all(repo_url(&format!(
                     "{owner}.{project}.i.{name}.{tracker}"
@@ -843,6 +868,9 @@ fn route(
             one(body["repo"].as_str().unwrap_or_default())
         }
         ("PUT", ["v1", "projects", _, _, "instances", name, "head"]) => {
+            if let Some(head) = body["head_rev"].as_str() {
+                state.heads.insert((*name).to_owned(), head.to_owned());
+            }
             (200, json!({ "name": name, "headRev": body["head_rev"] }))
         }
         ("PUT", ["v1", "projects", _, _, "checkpoints", _, _]) if state.fail_checkpoint_writes > 0 => {
@@ -850,6 +878,9 @@ fn route(
             (500, json!({ "error": "the connection dropped" }))
         }
         ("PUT", ["v1", "projects", _, _, "checkpoints", instance, id]) => {
+            if let Some(head) = body["head_rev"].as_str().filter(|head| !head.is_empty()) {
+                state.heads.insert((*instance).to_owned(), head.to_owned());
+            }
             let key = ((*instance).to_owned(), (*id).to_owned());
             state
                 .checkpoints
