@@ -416,8 +416,11 @@ fn a_merge_never_overwrites_a_main_merged_elsewhere_it_has_not_seen() {
     );
 }
 
+/// The checkpoint encrypts it before it is sent (#493): `main` rides every
+/// sync and no capture moves it, so refusing it stopped every checkpoint.
+/// The whole case is in `plaintext_user_main.rs`.
 #[test]
-fn a_per_user_main_merged_without_a_remote_is_refused_at_checkpoint_sync() {
+fn a_per_user_main_merged_without_a_remote_is_encrypted_at_checkpoint_sync() {
     let (_guard, temp) = tempdir();
     let fixture = setup(&temp);
     fixture.ok(
@@ -457,10 +460,11 @@ fn a_per_user_main_merged_without_a_remote_is_refused_at_checkpoint_sync() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(all.contains("not on the remote"), "{all}");
-    assert!(all.contains("in plaintext"), "{all}");
+    assert!(output.status.success(), "{all}");
+    assert!(all.contains("held plaintext"), "{all}");
     let repo = fixture.remote.repo("jack.store.t.mine.jack");
-    if repo.exists() {
+    assert!(repo.exists(), "{all}");
+    {
         let objects = git(
             &repo,
             &[

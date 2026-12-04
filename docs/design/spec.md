@@ -431,7 +431,14 @@ forgotten when the project is linked again. `user` is the login `newgit login` s
 remote's first and never forces over changes it lacks. Every change to the
 recipient set is printed by fingerprint. A tracker that was plaintext is
 encrypted on its next capture as a new history whose first commit names the
-plaintext rev it replaces; that is the one history replacement. Identities
+plaintext rev it replaces; that is the one history replacement. A per-user
+tracker's `main`, which rides every checkpoint's sync and which no capture
+moves, is encrypted by the checkpoint itself when it holds plaintext (merged
+while no remote was linked, or before encryption existed): the same content
+encrypted in a new history in its place, the plaintext rev kept on this
+machine, unsent, and said on stderr (#493). When that cannot happen, the
+refusal names the rev as the tracker's `main` and says `newgit tracker merge
+<tracker>`. Identities
 for sandboxes and cloud agents are #430. The reference's *Encrypted
 trackers* has the details.
 
