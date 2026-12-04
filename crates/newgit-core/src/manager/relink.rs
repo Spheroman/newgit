@@ -44,8 +44,8 @@ impl BranchManager {
     }
 
     /// Run once `[remote]` names the remote the project is linked to, and
-    /// after [`Self::route_project_root`] has pointed `origin` at its
-    /// `endpoint` (as that remote names it): forget every other remote.
+    /// after [`Self::route_project_root`] has pointed `origin` at it:
+    /// forget every other remote.
     ///
     /// - The project root's `.git/config` loses newgit's credential helper
     ///   for every other host (anything written there by hand stays).
@@ -53,9 +53,8 @@ impl BranchManager {
     ///   [`crate::branch::RemoteBinding::is_on`], never by `endpoint`) loses
     ///   its token, the workspace's and the evicted copy, first: a token is
     ///   kept only beside a binding to this remote, and only if this remote
-    ///   minted it. One from before newgit recorded who minted it is
-    ///   stamped this remote's only there, where the binding vouches for it.
-    /// - Then Git's config: its workspace's `origin` fetches `endpoint`, and
+    ///   minted it (its `token-url` says so; one that names no remote goes).
+    /// - Then Git's config: its workspace's `origin` fetches this remote, and
     ///   its credential config (and the evicted copy of it) names only this
     ///   remote's host.
     /// - Last its binding, kept in [`BranchInstance::moved_off`] so moving
@@ -66,7 +65,7 @@ impl BranchManager {
     /// So a step that fails (a `config.lock` held) leaves the binding,
     /// which is what makes running `remote add` again finish it, and never
     /// a token anything would send: by then it is gone.
-    pub fn forget_other_remotes(&self, endpoint: &str) -> Result<Relinked> {
+    pub fn forget_other_remotes(&self) -> Result<Relinked> {
         let mut relinked = Relinked::default();
         let Some(link) = &self.remote else {
             return Ok(relinked);
@@ -80,7 +79,7 @@ impl BranchManager {
             &helper,
         )?;
         for found in self.store.load_branches()? {
-            match self.forget_for(&found.name, endpoint, &helper) {
+            match self.forget_for(&found.name, &helper) {
                 Ok(Some(old)) => relinked.instances.push((found.name.clone(), old)),
                 Ok(None) => {}
                 Err(error) => relinked.warnings.push(format!(
@@ -98,7 +97,7 @@ impl BranchManager {
 
     /// [`Self::forget_other_remotes`] for one instance: the endpoint it was
     /// bound to, when that was another remote's.
-    fn forget_for(&self, name: &str, endpoint: &str, helper: &str) -> Result<Option<String>> {
+    fn forget_for(&self, name: &str, helper: &str) -> Result<Option<String>> {
         let Some(link) = &self.remote else {
             return Ok(None);
         };
@@ -123,27 +122,15 @@ impl BranchManager {
         // it is nothing says.
         let saved_token = evicted.join("token");
         let saved_url = evicted.join("token-url");
-        match std::fs::read_to_string(&saved_url) {
-            Ok(minted_by) if here && minted_here(&minted_by) => {}
-            Err(error) if here && error.kind() == std::io::ErrorKind::NotFound => {
-                if saved_token.is_file() {
-                    crate::remote::write_private(&saved_url, url.trim_end_matches('/'))?;
-                }
-            }
-            _ => {
-                for path in [&saved_token, &saved_url] {
-                    remove_if_there(path)?;
-                }
+        if !(here
+            && std::fs::read_to_string(&saved_url).is_ok_and(|minted_by| minted_here(&minted_by)))
+        {
+            for path in [&saved_token, &saved_url] {
+                remove_if_there(path)?;
             }
         }
-        match crate::remote::workspace_token_url(&workspace)? {
-            Some(minted_by) if here && minted_here(&minted_by) => {}
-            None if here => {
-                if let Some(token) = crate::remote::workspace_token(&workspace)? {
-                    crate::remote::write_workspace_token(&workspace, url, &token)?;
-                }
-            }
-            _ => crate::remote::remove_workspace_token(&workspace)?,
+        if !(here && crate::remote::workspace_has_token_from(&workspace, url)?) {
+            crate::remote::remove_workspace_token(&workspace)?;
         }
 
         // Git's config next: a workspace whose config cannot be changed (a
@@ -156,12 +143,12 @@ impl BranchManager {
                     ..branch.clone()
                 };
                 // `origin` fetches the store's, `<url>/<project>.git`, until
-                // the instance registers; the endpoint the remote reported
-                // is where it goes then.
+                // the instance registers; registering points it at the
+                // endpoint the remote names then, with the helper for it.
                 self.ensure_workspace_push(&unbound)?;
                 GitSource::workspace_use_credential_helper(
                     &workspace,
-                    &[&link.endpoint(), endpoint],
+                    &[&link.endpoint()],
                     helper,
                 )?;
             }

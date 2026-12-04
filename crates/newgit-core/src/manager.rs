@@ -64,6 +64,8 @@ pub use reset::{HeldBack, ResetLine, ResetOutcome};
 use run_logs::{last_action_log, last_log_line};
 mod pull_request;
 pub use pull_request::PullRequestSpec;
+mod binding_update;
+use binding_update::cleared_for;
 mod relink;
 pub use relink::Relinked;
 mod stale_render;
@@ -1924,14 +1926,8 @@ impl BranchManager {
             .as_ref()
             .zip(config.remote_project())
             .filter(|_| unlinked.is_none())
-            .map(|(section, project)| {
-                RemoteLink::http(project, &section.url).reporting(crate::remote::reported_endpoint(
-                    &store.paths().project_root,
-                    &section.url,
-                    project,
-                ))
-            });
-        Ok(Self {
+            .map(|(section, project)| RemoteLink::http(project, &section.url));
+        let manager = Self {
             store,
             installs,
             config,
@@ -1953,7 +1949,11 @@ impl BranchManager {
             touched: Mutex::new(BTreeMap::new()),
             fork_problems,
             restoring: Mutex::new(BTreeSet::new()),
-        })
+        };
+        // Before anything reads a binding: one in the format before
+        // bindings named their remote is brought to it, once.
+        manager.update_bindings();
+        Ok(manager)
     }
 
     /// Read members' public keys from `keys` instead of GitHub.
@@ -4495,11 +4495,17 @@ impl BranchManager {
             }
         }
         // Registered there before the project moved away and back: the
-        // instance there is this one, taken back rather than refused. Judged
-        // by the URL it was registered under, as `[remote]` names it, or for
-        // a record from before that, by the endpoint the remote reported
-        // (the same test as a binding's, `RemoteLink::holds`).
-        let adopt = tokenless || branch.moved_off.iter().any(|left| link.holds(left));
+        // instance there is this one, taken back rather than refused, judged
+        // by the URL it was registered under, as `[remote]` names it. A
+        // binding the one-time update cleared (it recorded no URL, and its
+        // endpoint was not `<url>/<project>.git`) asks to take back the
+        // instance of its name in the same project wherever it registers
+        // next: the remote hands it back only to its owner, as registered.
+        let adopt = tokenless
+            || branch
+                .moved_off
+                .iter()
+                .any(|left| link.holds(left) || cleared_for(left, &link.project));
         let registered = match link.connect(Acting::Login)?.register_instance(
             &link.project,
             &branch.slug,
@@ -4508,35 +4514,24 @@ impl BranchManager {
             adopt,
         ) {
             Ok(registered) => registered,
-            // Taken, and nothing recorded here says it is this instance:
-            // one registered before newgit recorded the URL, at an endpoint
-            // the remote no longer names, is never guessed to be it.
+            // A binding the update cleared, and the remote will not hand the
+            // instance back: the Worker does not know `adopt`, or the
+            // instance there is not this one's.
             Err(NewgitError::Remote { status: 409, .. })
-                if !adopt
-                    && branch
-                        .moved_off
-                        .iter()
-                        .any(|left| left.project == link.project && left.url.is_none()) =>
-            {
-                let was: Vec<&str> = branch
+                if branch
                     .moved_off
                     .iter()
-                    .filter(|left| left.project == link.project && left.url.is_none())
-                    .map(|left| left.endpoint.as_str())
-                    .collect();
+                    .any(|left| cleared_for(left, &link.project)) =>
+            {
                 return Err(NewgitError::Unsupported(format!(
-                    "`{name}` is already registered on {url} in {project}, and nothing here says \
-                     it is this instance: this machine registered it before newgit recorded \
-                     remotes' URLs, at {was}, and {url} names the project's endpoint otherwise \
-                     now ({endpoint}, or what it reported when last linked here). If `newgit \
-                     remote add --url {url}` has not run in the project's store since, run it: \
-                     it records the endpoint {url} names, and takes the instance back if that \
-                     is {was}. Otherwise spawn this work again under another name",
+                    "`{name}` is already registered on {url} in {project}, and {url} will not \
+                     hand it back to this instance: it was registered before newgit recorded \
+                     remotes' URLs, so newgit cleared its binding rather than guess which \
+                     remote it was on. Spawn this work again under another name (`newgit \
+                     spawn <name> --from-checkpoint {name}/<id>` brings a checkpoint of it)",
                     name = branch.name,
                     url = link.url.trim_end_matches('/'),
                     project = link.project,
-                    was = was.join(", "),
-                    endpoint = link.endpoint(),
                 )));
             }
             Err(error) => return Err(error),
@@ -4557,7 +4552,9 @@ impl BranchManager {
             endpoint: registered.endpoint.clone(),
             url: Some(link.url.trim_end_matches('/').to_owned()),
         });
-        branch.moved_off.retain(|left| !link.holds(left));
+        branch
+            .moved_off
+            .retain(|left| !link.holds(left) && !cleared_for(left, &link.project));
         branch.updated_at = Utc::now();
         self.store.save_branch_record(branch)?;
         // `origin` now fetches the endpoint, and Git asks newgit for the

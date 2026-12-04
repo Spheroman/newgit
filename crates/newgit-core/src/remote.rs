@@ -1408,10 +1408,8 @@ pub fn workspace_token_url(workspace: &Utf8Path) -> Result<Option<String>> {
 ///   is to `project` on `url` ([`crate::branch::RemoteBinding::is_on`]),
 ///   so `[remote]` changing under an instance (a teammate's commit, an
 ///   edit, a `checkout`) never hands its token to the remote it names now;
-/// - the token was minted by `url`. One from before newgit recorded who
-///   minted it names nobody and is never trusted on its own: the binding
-///   above vouches for it, since registration writes both, and it is
-///   stamped `url`'s here. An instance with no binding has no token to send.
+/// - the token was minted by `url`: `token-url` beside it says so. A token
+///   that names no remote is never sent, and never stamped.
 ///
 /// The token is read only after both say so, and both are read again
 /// after it: registration elsewhere writes who minted it, then the token,
@@ -1425,108 +1423,47 @@ pub fn workspace_token_for(
     project: &str,
 ) -> Result<Option<String>> {
     let bound_here = || -> Result<bool> {
-        let Some((store_root, binding)) = workspace_instance(workspace)? else {
-            return Ok(false);
-        };
-        let reported = reported_endpoint(&store_root, url, project);
-        Ok(binding.is_some_and(|bound| bound.is_on(url, project, reported.as_deref())))
+        Ok(workspace_binding(workspace)?.is_some_and(|bound| bound.is_on(url, project)))
     };
-    if !bound_here()? {
-        return Ok(None);
-    }
-    let minted_by = workspace_token_url(workspace)?;
-    if minted_by
-        .as_deref()
-        .is_some_and(|minted_by| normalize(minted_by) != normalize(url))
-    {
+    if !bound_here()? || !workspace_has_token_from(workspace, url)? {
         return Ok(None);
     }
     crate::evict::pause_point("workspace-token-read");
     let Some(token) = workspace_token(workspace)? else {
         return Ok(None);
     };
-    if minted_by.is_none() {
-        write_private(&workspace_token_url_path(workspace), normalize(url))?;
-    }
     // Nothing moved under it: the same token, still `url`'s, beside a
     // binding still to `url`.
     let unchanged = workspace_token(workspace)?.as_deref() == Some(token.as_str())
-        && workspace_token_url(workspace)?
-            .is_some_and(|minted_by| normalize(&minted_by) == normalize(url))
+        && workspace_has_token_from(workspace, url)?
         && bound_here()?;
     Ok(unchanged.then_some(token))
 }
 
-/// The store and the binding of the instance whose workspace is
-/// `workspace`, read from its record: `None` when the workspace names no
-/// instance (no marker, or a record since removed), and no binding when
-/// that instance is registered nowhere.
-pub fn workspace_instance(
-    workspace: &Utf8Path,
-) -> Result<Option<(Utf8PathBuf, Option<crate::branch::RemoteBinding>)>> {
+/// The binding of the instance whose workspace is `workspace`, read from
+/// its record: `None` when the workspace names no instance (no marker, or a
+/// record since removed), or that instance is registered nowhere.
+pub fn workspace_binding(workspace: &Utf8Path) -> Result<Option<crate::branch::RemoteBinding>> {
     let marker_path = crate::materializer::workspace_marker_path(workspace);
     if !marker_path.is_file() {
         return Ok(None);
     }
     let marker: crate::materializer::WorkspaceMarker = crate::store::read_toml_at(&marker_path)?;
-    match crate::store::MetadataStore::at(marker.store_root.clone()).find_branch(&marker.branch) {
-        Ok(branch) => Ok(Some((marker.store_root, branch.remote))),
+    match crate::store::MetadataStore::at(marker.store_root).find_branch(&marker.branch) {
+        Ok(branch) => Ok(branch.remote),
         Err(NewgitError::UnknownBranchInstance(_)) => Ok(None),
         Err(error) => Err(error),
     }
 }
 
-/// Whether the workspace holds a token `url` minted, or one from before
-/// newgit recorded who minted it (which only a binding to `url` vouches
-/// for, as [`workspace_token_for`] says). Reads only: nothing is stamped.
+/// Whether the workspace holds a token `url` minted: one whose
+/// `token-url` names `url`. Reads only.
 pub fn workspace_has_token_from(workspace: &Utf8Path, url: &str) -> Result<bool> {
     if workspace_token(workspace)?.is_none() {
         return Ok(false);
     }
     Ok(workspace_token_url(workspace)?
-        .is_none_or(|minted_by| normalize(&minted_by) == normalize(url)))
-}
-
-/// What the remote at `url` named `project`'s Git endpoint when it was
-/// linked here (`remote add`, `clone`, `init` joining): kept in the store's
-/// `.newgit/local/`, never committed, so only that remote's own word says
-/// it. Behind a TLS proxy, or with serve's `--url` set to another name than
-/// the one clients use, it is not `<url>/<project>.git`.
-#[derive(Debug, Serialize, Deserialize)]
-struct ReportedEndpoint {
-    url: String,
-    project: String,
-    endpoint: String,
-}
-
-fn reported_endpoint_path(store_root: &Utf8Path) -> Utf8PathBuf {
-    store_root.join(".newgit/local/remote-endpoint.toml")
-}
-
-/// The endpoint the remote at `url` reported for `project` when it was
-/// linked here, if it was that remote and that project: anything recorded
-/// for another is not this one's word.
-pub fn reported_endpoint(store_root: &Utf8Path, url: &str, project: &str) -> Option<String> {
-    let text = std::fs::read_to_string(reported_endpoint_path(store_root)).ok()?;
-    let reported: ReportedEndpoint = toml::from_str(&text).ok()?;
-    (normalize(&reported.url) == normalize(url) && reported.project == project)
-        .then_some(reported.endpoint)
-}
-
-/// Keep what the remote at `url` reported as `project`'s Git endpoint.
-pub fn record_reported_endpoint(
-    store_root: &Utf8Path,
-    url: &str,
-    project: &str,
-    endpoint: &str,
-) -> Result<()> {
-    let text = toml::to_string(&ReportedEndpoint {
-        url: normalize(url).to_owned(),
-        project: project.to_owned(),
-        endpoint: endpoint.to_owned(),
-    })
-    .map_err(|error| NewgitError::Unsupported(format!("recording the endpoint: {error}")))?;
-    write_private(&reported_endpoint_path(store_root), &text)
+        .is_some_and(|minted_by| normalize(&minted_by) == normalize(url)))
 }
 
 /// Keep `token`, minted by `url`, as the workspace's own.
@@ -2015,9 +1952,6 @@ type Connect = dyn Fn(Acting<'_>) -> Result<Box<dyn Remote>> + Send + Sync;
 pub struct RemoteLink {
     pub project: String,
     pub url: String,
-    /// The endpoint this remote reported for the project when it was
-    /// linked here ([`reported_endpoint`]), if it was recorded.
-    pub reported: Option<String>,
     connect: Box<Connect>,
 }
 
@@ -2039,31 +1973,22 @@ impl RemoteLink {
         Self {
             project: project.into(),
             url: url.into(),
-            reported: None,
             connect: Box::new(connect),
         }
-    }
-
-    /// This link, knowing the endpoint its remote reported for the project.
-    #[must_use]
-    pub fn reporting(mut self, reported: Option<String>) -> Self {
-        self.reported = reported;
-        self
     }
 
     /// Whether `binding` is to this project on this remote
     /// ([`crate::branch::RemoteBinding::is_on`]).
     pub fn holds(&self, binding: &crate::branch::RemoteBinding) -> bool {
-        binding.is_on(&self.url, &self.project, self.reported.as_deref())
+        binding.is_on(&self.url, &self.project)
     }
 
-    /// The URLs Git reaches this remote's project at, each one this remote
-    /// named: its URL, the endpoint it reported when linked here, and
-    /// `binding`'s endpoint when the binding is on this remote. Behind a
-    /// proxy they name different hosts, and each is this remote's.
+    /// The URLs Git reaches this remote's project at: its URL, which the
+    /// project root's `origin` fetches, and `binding`'s endpoint when the
+    /// binding is on this remote, which that instance's workspace fetches.
+    /// Behind a proxy they name different hosts, and each is this remote's.
     pub fn own_urls(&self, binding: Option<&crate::branch::RemoteBinding>) -> Vec<String> {
         let mut urls = vec![self.url.clone()];
-        urls.extend(self.reported.clone());
         urls.extend(
             binding
                 .filter(|binding| self.holds(binding))

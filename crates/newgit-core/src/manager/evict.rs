@@ -241,13 +241,15 @@ impl BranchManager {
             .map_err(|error| NewgitError::io(&state, std::io::Error::other(error)))?;
             crate::remote::write_private(&state.join("saved.json"), &text)?;
             // The workspace's own remote token lives in its `.git/`; kept
-            // beside the instance's state so the restored workspace pushes
-            // as this one.
-            if let Some(token) = crate::remote::workspace_token(&workspace)? {
+            // beside the instance's state, with the remote that minted it,
+            // so the restored workspace pushes as this one. One that names
+            // no remote is never sent, so it is not kept.
+            if let (Some(token), Some(url)) = (
+                crate::remote::workspace_token(&workspace)?,
+                crate::remote::workspace_token_url(&workspace)?,
+            ) {
+                crate::remote::write_private(&state.join("token-url"), &url)?;
                 crate::remote::write_private(&state.join("token"), &token)?;
-                if let Some(url) = crate::remote::workspace_token_url(&workspace)? {
-                    crate::remote::write_private(&state.join("token-url"), &url)?;
-                }
             }
             // Last, right before the move: nothing may have come to sit in
             // the directory since the first look.
@@ -1115,21 +1117,16 @@ impl BranchManager {
         // the project moved away from has no binding, and registers on the
         // new remote at its next checkpoint instead; one bound to another
         // remote than `[remote]` names (a move not finished for it) gets
-        // nothing back. A saved token from before newgit recorded who
-        // minted it is that binding's, which vouches for it, and is
-        // stamped so here.
+        // nothing back. A saved token that names no remote is never
+        // given back.
         let state = self.evict_state_dir(branch);
-        if let (Some(link), Some(bound), Ok(token)) = (
+        if let (Some(link), Some(bound), Ok(token), Ok(minted_by)) = (
             &self.remote,
             &branch.remote,
             std::fs::read_to_string(state.join("token")),
+            std::fs::read_to_string(state.join("token-url")),
         ) && link.holds(bound)
-            && std::fs::read_to_string(state.join("token-url")).map_or_else(
-                |error| error.kind() == std::io::ErrorKind::NotFound,
-                |minted_by| {
-                    minted_by.trim().trim_end_matches('/') == link.url.trim_end_matches('/')
-                },
-            )
+            && minted_by.trim().trim_end_matches('/') == link.url.trim_end_matches('/')
         {
             crate::remote::write_workspace_token(&workspace, &link.url, token.trim())?;
         }

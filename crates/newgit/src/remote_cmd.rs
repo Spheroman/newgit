@@ -246,7 +246,6 @@ fn add(url: Option<String>, project: Option<String>, json: bool) -> Result<()> {
         project: Some(key.clone()),
     });
     store.write_config(&config)?;
-    remote::record_reported_endpoint(&store.paths().project_root, &url, &key, &endpoint)?;
     let manager = BranchManager::open(store.clone())?;
     // A project linked again (another remote, or one made again under the
     // same name) has none of what this machine sent before.
@@ -255,7 +254,7 @@ fn add(url: Option<String>, project: Option<String>, json: bool) -> Result<()> {
     // Every time, not only when `[remote]` named another remote: an
     // interrupted move, or `remote delete` then `remote add`, is finished
     // here, judged from each instance's binding.
-    let relinked = manager.forget_other_remotes(&endpoint)?;
+    let relinked = manager.forget_other_remotes()?;
     let instances: Vec<&str> = relinked
         .instances
         .iter()
@@ -450,7 +449,6 @@ fn link_project(store: &MetadataStore, url: &str, view: &remote::ProjectView) ->
         project: Some(view.key.clone()),
     });
     store.write_config(&config)?;
-    remote::record_reported_endpoint(&store.paths().project_root, url, &view.key, &view.endpoint)?;
     BranchManager::open(store.clone())?.route_project_root()?;
     Ok(())
 }
@@ -1291,9 +1289,8 @@ pub fn credential(operation: &str) -> Result<()> {
     // every project. An Artifacts password is per repo, so there, not
     // answering lets Git fall through to other helpers.
     // Only ever for the remote this project is linked to, at a URL that
-    // remote named: its own, the endpoint it reported when linked here, or
-    // the endpoint it gave this workspace's instance (behind a proxy, each
-    // may name another host). A helper Git still has for any other host (a
+    // remote named: its own (the project root's `origin`), or the endpoint
+    // it gave this workspace's instance (behind a proxy, another host). A helper Git still has for any other host (a
     // project that moved, and config something left behind) is never
     // answered, so no remote's credentials reach another.
     let context = MetadataStore::discover(&cwd).ok();
@@ -1304,14 +1301,7 @@ pub fn credential(operation: &str) -> Result<()> {
         .and_then(|section| section.project);
     let link = project
         .as_ref()
-        .zip(context.as_ref())
-        .map(|(project, context)| {
-            remote::RemoteLink::http(project, &url).reporting(remote::reported_endpoint(
-                &context.store.paths().project_root,
-                &url,
-                project,
-            ))
-        });
+        .map(|project| remote::RemoteLink::http(project, &url));
     // This workspace's instance and where it is registered, if anywhere.
     let instance = context.as_ref().and_then(|context| {
         let name = context.current_branch.as_ref()?;

@@ -430,12 +430,11 @@ workspace's own inside a workspace, the login outside one. Nothing else in a wor
 Artifacts with plain Git.
 
 It answers only the remote the project is linked to now, at a protocol
-and host that remote named: its URL's, the endpoint's it reported when the
-project was linked here (`remote add`, `clone`, `init` joining, kept in
-`.newgit/local/remote-endpoint.toml`), and, inside a workspace, the
-endpoint's it gave that instance, while the instance is registered there.
-Behind a TLS proxy, or with serve's `--url` set to another name than
-clients use, those are different hosts, and each is this remote's. Nothing
+and host that remote named: its URL's (the project root's `origin`), and,
+inside a workspace, the endpoint's it gave that instance, while the
+instance is registered there. Behind a TLS proxy, or with serve's `--url`
+set to another name than clients use, those are different hosts, and each
+is this remote's. Nothing
 is answered for any other: a helper Git still has for another host (left
 behind by a move that did not finish) gets no password, so no remote's
 credentials reach another. Inside the workspace of a registered instance
@@ -974,13 +973,8 @@ going to, so the move is careful not to act through it:
   records the remote's URL as `[remote]` named it at registration
   (`url`), beside the endpoint the remote reported. The endpoint is not the
   test: behind a TLS proxy, or with `localhost` for `127.0.0.1`, a remote
-  names its endpoints otherwise than its URL. A binding from before newgit
-  recorded the URL is on a remote only if its endpoint is exactly
-  `<url>/<project>.git`, or the endpoint that remote reported for the
-  project when it was last linked here (recorded on this machine, never
-  committed, so only the remote's own word says it). So `remote add` after
-  upgrading keeps an instance made behind a proxy where it is. Anything
-  else is taken for another remote's, never guessed at.
+  names its endpoints otherwise than its URL. A binding that records no
+  URL is on no remote (*Bindings from before URLs* below).
 - **Instances bound anywhere else are registered nowhere.** Judged from each
   instance's binding, never from what `[remote]` said before, so running
   `remote add` again finishes a move that was interrupted, and `remote
@@ -1012,38 +1006,63 @@ going to, so the move is careful not to act through it:
   again after it: registration elsewhere writes who minted the token, then
   the token, then the binding, so a token read in the middle of that is
   never taken for the one the checks were about.
-- **A token from before newgit recorded its URL is never trusted on its
-  own.** Every instance on a machine at upgrade has one. It is used only
-  where the instance's binding is on the linked remote, since registration
-  wrote the two together, and it is stamped with that remote's URL the
-  first time it is read there. The `remote add` sweep stamps it too, as
-  renewing a token does. Anywhere else it is not sent. An instance bound to
-  another remote, or bound nowhere (registration wrote the token and saving
-  the binding failed), has its token removed by the sweep, never stamped.
-  `start` gives an evicted workspace its saved token back on the same terms:
-  only while the binding is on the linked remote, and only if the saved
-  copy was minted there or names no remote. It also strips newgit's helper
-  for every other host from the config it replays.
+- **A token that names no remote is never sent, and never stamped.** The
+  `remote add` sweep removes it, as it removes a token beside a binding to
+  another remote or to none (registration wrote the token and saving the
+  binding failed). An eviction keeps a token only with the remote that
+  minted it, and `start` gives it back only while the binding is on the
+  linked remote and that remote minted it. `start` also strips newgit's
+  helper for every other host from the config it replays.
 - **Moving back takes the instance back.** The old remote still has the
   instance (the move never changed it), so registering the same name there
   again would be refused (`409`). An instance whose record says it was
   registered there (`moved_off`, matched by the URL it was registered
   under, so a proxy in front of serve does not stop it) asks to `adopt` it
-  instead: serve hands
-  its owner the instance as it was (the same login, agent, and privacy)
-  with a new token and revokes the tokens minted for it before; anyone
-  else, or the name alone, is still refused. A record from before newgit
-  recorded the URL is matched as a binding is, by the endpoint the remote
-  reported. If nothing matches, the checkpoint says why and what to do:
-  run `remote add` again if it has not run since the upgrade, or spawn the
-  work under another name. An instance bound to the linked remote without
-  a token of its own (a move back over a move cut short, which took the token and
-  left the binding) asks to `adopt` itself too, for a token scoped to it,
-  rather than going on as the login. The Worker does not know `adopt` and
+  instead: serve hands its owner the instance as it was (the same login,
+  agent, and privacy) with a new token and revokes the tokens minted for
+  it before; anyone else, or the name alone, is still refused. An instance
+  bound to the linked remote without a token of its own (a move back over
+  a move cut short, which took the token and left the binding) asks to
+  `adopt` itself too, for a token scoped to it, rather than going on as
+  the login. The Worker does not know `adopt` and
   still refuses, so on newgit.dev a moved-back instance does not sync until
   it is respawned; nothing new is built on the Worker, which 0.12.0
   deletes.
 - **It says what it moved, and what it left.**
+
+### Bindings from before URLs
+
+Before this, a binding recorded only the endpoint, and a workspace token
+nothing of who minted it. Nothing at runtime falls back to guessing from
+those: there is no reading of which remote a binding is on from its
+endpoint, and no trusting a token beside a binding that vouches for it.
+Instead, the first time a newer newgit opens a store (any command), it
+brings each instance's binding to the current format once, on this machine
+alone, sending nothing to any remote:
+
+- **A binding whose endpoint is exactly `<url>/<project>.git`** for the
+  project's `[remote]` records that URL. Its workspace token, and the copy
+  an eviction saved (`.newgit/state/<slug>/evicted/token`), are stamped
+  with it first. This is every instance on newgit.dev: it goes on syncing
+  with nothing to do.
+- **Any other binding with no URL is cleared,** behind a proxy included,
+  since nothing on this machine says which remote it is on. Its tokens go
+  first (the evicted copy too), then the binding, which is kept in
+  `moved_off` with no URL. Its next checkpoint registers it again and asks
+  to `adopt` the instance of its name in that project: serve hands it back
+  only to its owner, as it was registered, with a new token, revoking the
+  old ones. The Worker does not know `adopt` and refuses the name, so on
+  newgit.dev a cleared instance is respawned (`spawn --from-checkpoint`
+  brings its work); the checkpoint says so.
+- **A token that names no remote beside a binding that records its URL,
+  or beside none,** is deleted: nothing says whose it is.
+
+It says on stderr, once, which instances it updated and which it cleared.
+Each step is safe to repeat (tokens before bindings, as a move does), and
+it is recorded as done (`.newgit/local/updates/remote-urls`) only after
+every instance was updated, so one cut short, or an instance another
+command held, is finished by the next command. A record it cannot read is
+named, stays on no remote, and is tried again each time.
 
 > **Decision (loud, 2026-12-02): the old remote's checkpoints and per-user
 > trackers stay where they are.** The move carries what this machine has;

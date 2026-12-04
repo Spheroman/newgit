@@ -109,29 +109,23 @@ pub struct RemoteBinding {
     /// The remote's URL as this client named it when it registered the
     /// instance (`[remote] url`): what says which remote the binding, and
     /// the workspace's token, belong to. `None` on a binding from before
-    /// newgit recorded it; see [`Self::is_on`].
+    /// newgit recorded it, which is on no remote: the one-time update when a
+    /// newer newgit first opens the store (`manager/binding_update.rs`)
+    /// records it or clears the binding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
 }
 
 impl RemoteBinding {
     /// Whether this is a binding to `project` on the remote at `url`, as
-    /// this client names that remote. A binding from before newgit
-    /// recorded its URL is judged by its endpoint: `<url>/<project>.git`
-    /// exactly, or `reported`, the endpoint that remote itself named for
-    /// `project` when `remote add` linked it here (behind a proxy the two
-    /// differ). Anything else is taken for another remote's, never guessed
-    /// at.
-    pub fn is_on(&self, url: &str, project: &str, reported: Option<&str>) -> bool {
-        let url = url.trim_end_matches('/');
+    /// this client names that remote: the URL it was registered under,
+    /// never its endpoint, which behind a proxy names another host. A
+    /// binding that records no URL is on no remote.
+    pub fn is_on(&self, url: &str, project: &str) -> bool {
         self.project == project
-            && match &self.url {
-                Some(made_under) => made_under.trim_end_matches('/') == url,
-                None => {
-                    self.endpoint == format!("{url}/{project}.git")
-                        || reported.is_some_and(|reported| self.endpoint == reported)
-                }
-            }
+            && self.url.as_deref().is_some_and(|made_under| {
+                made_under.trim_end_matches('/') == url.trim_end_matches('/')
+            })
     }
 }
 
