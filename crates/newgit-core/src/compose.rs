@@ -2813,28 +2813,32 @@ fn outgoing_walk<'a>(merges: &'a str, rev_list: &[&'a str], passed: &'a [String]
     args
 }
 
-/// How the walks of outgoing commits here have `git log` mark each commit:
-/// two NULs, then its id and its parents' ids. Under `-z` a path is never
-/// empty, so two empty fields in a row only ever come before a commit,
-/// whatever bytes a file's name holds: no name can pass for a commit, and
-/// so none can be recorded as one that passed (`crate::scanned`).
-const LOG_FORMAT: &str = "--format=%x00%x00%H %P";
+/// How every `git log -z --name-only` here (the walks of outgoing commits,
+/// and the remote's reading of a tracker's history) has Git mark each
+/// commit: two NULs, then its id and its parents' ids. Under `-z` a path is
+/// never empty, so two empty fields in a row only ever come before a
+/// commit, whatever bytes a file's name holds: no name can pass for a
+/// commit, and so none can be recorded as one that passed
+/// (`crate::scanned`), or hide a change from a check of "only pins moved".
+/// Read the output with [`parse_log`], the one reader of it.
+pub const LOG_FORMAT: &str = "--format=%x00%x00%H %P";
 
-/// One commit of a walk in [`LOG_FORMAT`]: its id, its parents, and the
+/// One commit of a log in [`LOG_FORMAT`]: its id, its parents, and the
 /// paths `--name-only` listed for it.
-struct Logged<'a> {
-    id: &'a str,
-    parents: Vec<&'a str>,
-    paths: Vec<&'a str>,
+#[derive(Debug, PartialEq, Eq)]
+pub struct Logged<'a> {
+    pub id: &'a str,
+    pub parents: Vec<&'a str>,
+    pub paths: Vec<&'a str>,
 }
 
 /// The commits of `git log -z --name-only` output in [`LOG_FORMAT`]. Any
 /// output of another shape is an error, never a guess: what is not read
 /// is not judged.
-fn parse_log(output: &str) -> Result<Vec<Logged<'_>>> {
+pub fn parse_log(output: &str) -> Result<Vec<Logged<'_>>> {
     let unexpected = |why: &str| NewgitError::SourceCommand {
         command: "git log".to_owned(),
-        stderr: format!("unexpected output from the outgoing walk: {why}"),
+        stderr: format!("unexpected output from `git log`: {why}"),
     };
     let mut commits: Vec<Logged<'_>> = Vec::new();
     let mut empty = 0;

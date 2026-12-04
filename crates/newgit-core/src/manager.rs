@@ -9445,6 +9445,11 @@ impl BranchManager {
                 let _ = self.source.delete_ref(&name);
             }
         }
+        // And where its forks were: the remote deleted them above (#500).
+        let forks = forks_dir(&self.store.paths().project_root, &branch.slug);
+        if forks.exists() {
+            let _ = std::fs::remove_dir_all(&forks);
+        }
         if let Some(id) = &keep.checkpoint {
             branch.removed_to = Some(id.clone());
             branch.updated_at = Utc::now();
@@ -13617,7 +13622,6 @@ impl BranchManager {
             mains.push((merge.tracker.clone(), current, caught_up));
         }
 
-        let mut anchor = None;
         // What root is once this merge is in: its own commit, unless it
         // landed below root and root rolled up to something more.
         let mut landed_root = merged_root.clone();
@@ -13704,7 +13708,7 @@ impl BranchManager {
             // make each move is its call, not ours. Without the upload it
             // hands a write password for each tracker it may move.
             let begun = client.begin_merge(project_key, into, &base, &list, uploaded)?;
-            anchor = begun.anchor.clone();
+            let anchor = begun.anchor.clone();
             let credentials = begun.credentials;
             let writes = begun.writes;
             // What this merge may move: its password, or (sent already) none.
@@ -13774,7 +13778,7 @@ impl BranchManager {
             warnings.extend(landed.behind);
             // Where it landed is the finish's to say: `begin` cannot read
             // the merge's commits yet, which arrive after it.
-            anchor = landed.anchor.or(anchor);
+            let anchor = landed.anchor.or(anchor);
             // Merged on the remote onto what landed since this merge's base,
             // or landed below root and rolled up to (the Worker): root is
             // now the remote's, not this merge's own commit. Bring that
@@ -13901,7 +13905,6 @@ impl BranchManager {
             project_root,
             trackers,
             remote: client.map(|(_, project)| project),
-            anchor,
             server_merged,
         })
     }
@@ -15176,6 +15179,11 @@ impl BranchManager {
     /// still fails the sync.
     /// Where `branch`'s fork of `tracker` is, remembered once the remote has
     /// made it: asking again costs a round trip on every checkpoint.
+    ///
+    /// Remembered for this instance, not its name (#500): `remove` deletes
+    /// the forks on the remote, so an instance spawned again under the name
+    /// has none until it asks. A record without the instance's id, written
+    /// before it was kept, may be an earlier instance's and is asked again.
     fn fork_of(
         &self,
         remote: &dyn Remote,
@@ -15183,25 +15191,24 @@ impl BranchManager {
         branch: &BranchInstance,
         tracker: &str,
     ) -> Result<crate::remote::RepoLocation> {
-        let path = self
-            .store
-            .paths()
-            .project_root
-            .join(".newgit/local/forks")
-            .join(&branch.slug)
+        let path = forks_dir(&self.store.paths().project_root, &branch.slug)
             .join(format!("{tracker}.json"));
-        if let Some(fork) = std::fs::read_to_string(&path)
+        if let Some(known) = std::fs::read_to_string(&path)
             .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(|text| serde_json::from_str::<KnownFork>(&text).ok())
+            && known.instance.as_deref() == Some(branch.id.as_str())
         {
-            return Ok(fork);
+            return Ok(known.fork);
         }
         let fork = remote.fork(project, &branch.slug, tracker)?;
         // Only a fork that exists: one still being made is asked about again.
         if fork.remote.is_some()
             && let Some(parent) = path.parent()
             && std::fs::create_dir_all(parent).is_ok()
-            && let Ok(text) = serde_json::to_string(&fork)
+            && let Ok(text) = serde_json::to_string(&KnownFork {
+                instance: Some(branch.id.clone()),
+                fork: fork.clone(),
+            })
         {
             let _ = std::fs::write(&path, text);
         }
@@ -15334,6 +15341,22 @@ impl BranchManager {
             }
             // Nothing in plaintext, and nothing to a stale audience (#338).
             self.refuse_plaintext(definition, rev)?;
+            // A per-user `main` rides along. Merged while no remote was
+            // linked, or before newgit encrypted anything, it is plaintext:
+            // encrypted here, since nothing else moves it (#493), then
+            // checked like everything else sent.
+            let user_main = if definition.audience == "user"
+                && let Some(main) = self.lane(&state.name).main()
+            {
+                let main = self.sealed_user_main(definition, &main, branch)?;
+                self.refuse_plaintext_main(definition, &main)?;
+                // Encrypted, but perhaps to keys the owner no longer has,
+                // when encrypting it again failed for another reason.
+                self.refuse_stale(definition, &main, Some(branch))?;
+                true
+            } else {
+                false
+            };
             self.refuse_stale(definition, rev, Some(branch))?;
             if login.is_none() {
                 login = Some(remote.me()?.login);
@@ -15347,12 +15370,7 @@ impl BranchManager {
             let pin = format!("{prefix}/pins/{rev}");
             let instance = format!("{prefix}/instances/{}", branch.slug);
             let mut refspecs = vec![format!("{pin}:{pin}"), format!("+{instance}:{instance}")];
-            if definition.audience == "user"
-                && let Some(main) = self.lane(&state.name).main()
-            {
-                // A per-user `main` merged while no remote was linked is
-                // plaintext: checked like everything else sent.
-                self.refuse_plaintext(definition, &main)?;
+            if user_main {
                 let main = format!("{prefix}/main");
                 refspecs.push(format!("+{main}:{main}"));
             }
@@ -18147,9 +18165,6 @@ pub struct MergeOutcome {
     pub remote: Option<String>,
     /// What happened to the project root after a merge into `main`.
     pub project_root: Option<String>,
-    /// Where it landed on the remote: the lowest tracker covering everything
-    /// it touched. Root, or a tracker the trackers above roll up to.
-    pub anchor: Option<String>,
     /// The branch moved on the remote since this merge's base, and the
     /// remote merged onto what it is now: `trackers` says what landed.
     pub server_merged: bool,
@@ -18676,6 +18691,20 @@ struct Outgoing {
     location: Vec<String>,
     refspecs: Vec<String>,
     fork: bool,
+}
+
+/// Where this machine remembers instance `slug`'s forks on the remote.
+fn forks_dir(project_root: &Utf8Path, slug: &str) -> Utf8PathBuf {
+    project_root.join(".newgit/local/forks").join(slug)
+}
+
+/// A fork the remote made, and the instance (its id) it was made for.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct KnownFork {
+    #[serde(default)]
+    instance: Option<String>,
+    #[serde(flatten)]
+    fork: crate::remote::RepoLocation,
 }
 
 /// An instance's fork of one tracker in Git on the remote.

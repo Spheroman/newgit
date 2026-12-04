@@ -1259,7 +1259,7 @@ impl Landing<'_> {
                 &db,
                 self.caller,
                 "main",
-                merge::Begin::new(base.clone(), list.clone()),
+                merge::Begin::new(base.clone(), list.clone()).named(self.merged_name()),
                 "",
                 &mut reading.readers,
             )
@@ -1310,6 +1310,20 @@ impl Landing<'_> {
             }
             Err(error) => Err(self.answered(error)),
         }
+    }
+
+    /// What this pull's merge commits say they merged: the target, and the
+    /// mirror commit it brought in, not the pusher (who is only the author):
+    /// ``Merge `github` (Spheroman/newgit main @ b68e0a9c) into main``.
+    fn merged_name(&self) -> String {
+        let pull = self.pull;
+        format!(
+            "`{}` ({} {} @ {})",
+            self.target.name,
+            pull.repo,
+            pull.branch,
+            &pull.commit[..pull.commit.len().min(8)]
+        )
     }
 
     /// For a target rooted at a tracker below root: the root commit on

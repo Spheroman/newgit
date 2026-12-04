@@ -108,7 +108,10 @@ accepts any login list, makes every logged-in user an admin of it.
                          the server's merge's composed objects while it
                          runs, never served, removed after it (and at start);
                          a mirror pull's and an export's too
-  endpoint/<owner>/<project>/   the composer's stores and cached views
+  endpoint/<owner>/<project>/   the per-fetch composer's stores and cached
+                         views, never anything else: a cache, made again
+                         by the next fetch that needs it, and emptied by
+                         garbage collection
 ```
 
 Every repo the API names is a Git namespace in one store, served with
@@ -305,7 +308,10 @@ Resolved loudly; each is reversible.
    head the merge lands on.
 5. **Checks run here, at once.** Ancestry, "only pins moved", the history
    walk, and what root's commit pins are local `git` reads. Nothing answers
-   202.
+   202. The history walk's `git log` is read by `compose::parse_log`, the
+   parser the client's outgoing walks use: each commit is marked by two empty
+   fields (no path is empty), so no file name reads as a commit, and output
+   it does not recognise is "cannot say", counted as touched.
 6. **Definitions are cached until a tracker repo's own refs move.** They are
    read from trackers' `main`, which moves only through this server (a push
    to a repo's own refs, a branch made, a project made or deleted), so the
@@ -456,7 +462,10 @@ Resolved loudly; each is reversible.
      gets one merge commit, the head's commit first and the merger's
      second, as GitHub's merge button does, holding only that tracker's
      tree and pins and the stock message ``Merge `<login>` into
-     <branch>``, by the merger. Refused (409) only for a real conflict,
+     <branch>``, by the merger. A webhook pull's merge says what it merged
+     instead, since its login is only who pushed: ``Merge `<target>`
+     (<owner>/<repo> <branch> @ <commit>) into <branch>``, the commit
+     abbreviated to eight characters. Refused (409) only for a real conflict,
      naming each file in trackers the merger may read and saying only
      that there are others, not how many ("one or more files in trackers
      you cannot read"); the client then merges
@@ -997,6 +1006,40 @@ Resolved loudly; each is reversible.
       does not follow, so a deleted branch's views go while the map names
       them; one asked for again is composed again, to the same commit
       (`rooted::Line::lookup`; `rooted_after_gc.rs`).
+    - **Every home on disk, not only every row** (#470). A pass visits
+      the union of the `projects` rows and the `homes/<owner>/<project>/`
+      directories. One with no row (a deleted project whose directory
+      stayed, or one an interrupted migration left) is collected like any
+      home, its kept mirror views removed (there is no `main` to keep
+      them for), and **never removed**: a pass cannot tell a leftover from
+      a directory still being made or the only copy of something, and a
+      removal cannot be undone. It is named in the status
+      (`gc.last.orphaned`) and the log at every pass, for an operator to
+      look at and remove by hand. Removing a project removes its home as
+      before.
+    - **Then each endpoint cache, emptied, not collected** (#469).
+      `endpoint/<owner>/<project>/` holds only what composing a view per
+      fetch made from the home's stores: `trackers.git` (root's whole
+      history), `snapshots.git` (pinned commits, shallow), `compose.git`
+      (the compositions, a `refs/views/<plan key>/…` for every view ever
+      composed), and `views/<plan key>.git` (each a whole copy of one
+      composed history, served by `upload-pack`). Nothing there is the only
+      copy of anything, and a
+      per-fetch composition walks root's whole history whatever is cached,
+      so all of it goes, rather than `git gc`, which would keep every plan
+      key's view refs and so almost everything. It is emptied holding the
+      project's compose lock, which every composition into it holds, so
+      none is half-way through; what is renamed aside is deleted after
+      letting go of it, so fetches wait for renames, not for deleting
+      loose objects. A fetch counts the view it serves
+      (`maintenance::Serving`) from before it lets go of that lock until
+      its `upload-pack` exits, and the pass keeps each view counted then
+      (`gc.last.views_serving`) for the next. Each entry is renamed aside
+      (`.<name>.gone-…`) before it is removed, so a removal that stops
+      part way leaves nothing a composition would take for whole; the next
+      pass removes what is left. A deleted project's cache is emptied and
+      its directory removed the same way, so one never outlives its
+      project by more than a pass. `gc_endpoint_and_orphans.rs`.
     - `crates/newgit-serve/tests/gc_keeps_reachable.rs` holds a pass to
       losing nothing reachable (a fork's commit, a landing's base only it
       reaches, the log at every stamp) and dropping what nothing reaches;
@@ -1019,11 +1062,31 @@ Resolved loudly; each is reversible.
   projects do not wait. Holding only what lands in that one store, or
   repacking geometrically between full collections, would shorten it;
   neither is done yet.
-- **Not every store is collected.** A pass visits the homes with a
-  `projects` row: stores left under `homes/` by a project gone without its
-  directory are not visited, and the per-fetch composer's stores
-  (`endpoint/<owner>/<project>/`) are never collected ([#470],
-  [#469]).
+- **A home with no project is kept until an operator removes it.** A
+  directory under `homes/` with no `projects` row is collected and named in
+  `GET /v1/serve/status` (`gc.last.orphaned`) at every pass, never removed
+  (decision 12). It holds its disk until someone looks.
+- **A per-fetch view keeps its ids only while its pins do.** Decided
+  with #469: a view composed again after a pass has the ids it had
+  before while every pin in root's history is still in its tracker's
+  store. Once a tracker's history is rewritten (a purge: `pull --remote
+  --force`, then `merge main`) and the home's collection drops the
+  commits it left, a pin of one of them can no longer be composed, so
+  that view is composed without it, and every composed commit from the
+  first such pin on gets a new id: a reader who cloned before sees a
+  forced update. That is the purge taking effect for readers served per
+  fetch, which is the point of one; before #469 the endpoint's
+  `snapshots.git` kept every pin it had ever fetched, so purged content
+  stayed in those views for good. Readers served the stored rooted
+  history keep the purged commits until #501 lands, so until then the
+  two kinds of reader can disagree after a purge.
+- **The first per-fetch view after a pass composes from nothing.** Emptying
+  the endpoint cache (decision 12) drops root's fetched history and every
+  cached view with it, so the next fetch of a view composed per fetch
+  fetches root's history again from the home's store (local) and composes
+  it, even when no landing changed its lists since. That costs what a
+  fetch after a landing costs already, at most once every six hours per
+  view.
 - **A merge's objects that reuse an object no ref reaches may lose it.** A
   server merge writes into the merger's landing outside the home's root,
   and like the rooted extension skips objects its view already has
@@ -1283,8 +1346,6 @@ Resolved loudly; each is reversible.
 
 [#411]: https://github.com/Spheroman/newgit/issues/411
 [#434]: https://github.com/Spheroman/newgit/issues/434
-[#469]: https://github.com/Spheroman/newgit/issues/469
-[#470]: https://github.com/Spheroman/newgit/issues/470
 
 8. **Pull requests are here, not on the Worker** (#167, #170). newgit.dev
    is moving to `serve` ([landing.md](landing.md)), so a second copy in

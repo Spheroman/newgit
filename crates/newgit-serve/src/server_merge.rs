@@ -17,8 +17,9 @@
 //!   tracker both moved gets one merge commit, the head's commit first and
 //!   the merger's second, as GitHub's merge button writes it.
 //! - **One commit, one audience.** Each merge commit holds its own tracker's
-//!   tree and pins, and the stock message `Merge `<login>` into <branch>`,
-//!   which says nothing about anyone's content. A merge that would follow a
+//!   tree and pins, and the stock message `Merge `<login>` into <branch>`
+//!   (a webhook pull says what it merged in place of the login:
+//!   `merge::Begin::named`), which says nothing about anyone's content. A merge that would follow a
 //!   move into a tracker whose store does not include the one the content
 //!   was in (so someone who could not read it could), carrying the other
 //!   side's change along, is refused ([`carried`]); a conflict names only
@@ -480,7 +481,8 @@ fn refused_carry(what: &str, from: &str, to: &str, seen: &Seen, branch: &str) ->
 }
 
 /// Merge `list` (the merger's index, made on `base`) onto `head` (the
-/// branch now), for `login` landing into `branch`. Refused (409) for a real
+/// branch now), for `login` landing into `branch`, the merge commits
+/// titled `Merge <what> into <branch>`. Refused (409) for a real
 /// conflict, naming each file the merger may read; for content it would
 /// carry into a tracker some who may not read it may read (see
 /// [`carried`]); and for
@@ -491,6 +493,7 @@ pub fn merge(
     readers: &mut Readers,
     composer: &mut Composer,
     login: &str,
+    what: &str,
     branch: &str,
     base: &List,
     head: &List,
@@ -597,7 +600,7 @@ pub fn merge(
     }
     let now = chrono::Utc::now().timestamp();
     let by = format!("{login} <{login}@users.noreply.github.com> {now} +0000");
-    let message = format!("Merge `{login}` into {branch}\n");
+    let message = format!("Merge {what} into {branch}\n");
     let merge_view = objects.make_commit(
         &tree,
         &[head_view, list_view],
