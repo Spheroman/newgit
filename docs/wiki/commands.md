@@ -183,7 +183,10 @@ Remote:
   remote](serve.md)); `newgit serve --help` lists the rest
 - `newgit remote add [--url <url>] [--project <name> | --project
   <owner>/<name>] [--json]` / `remote show [--json]` — a bare name creates
-  the project under your account; `owner/name` joins one that exists.
+  the project under your account; `owner/name` joins one that exists, or
+  creates it when the owner is you. On a project linked to another remote,
+  `remote add --url` moves it there: it reads nothing from the old remote,
+  and that remote's checkpoints and per-user trackers stay on it.
   `remote show` also says what the remote has not caught up on yet
 - `newgit remote delete <owner>/<name>` — the owner deletes the project
   from the remote: every repo, record, and token pinned to it. Not undoable

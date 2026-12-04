@@ -809,16 +809,7 @@ impl GitSource {
         urls: &[&str],
         helper: &str,
     ) -> Result<()> {
-        let mut hosts: Vec<String> = urls
-            .iter()
-            .filter_map(|url| {
-                let rest = url
-                    .strip_prefix("https://")
-                    .or_else(|| url.strip_prefix("http://"))?;
-                let scheme = &url[..url.len() - rest.len()];
-                Some(format!("{scheme}{}", rest.split('/').next()?))
-            })
-            .collect();
+        let mut hosts: Vec<String> = urls.iter().filter_map(|url| credential_host(url)).collect();
         hosts.sort();
         hosts.dedup();
         for host in hosts {
@@ -850,9 +841,71 @@ impl GitSource {
                 &format!("credential.{host}.helper"),
                 helper,
             ])?;
+            // Whether `useHttpPath` was there before newgit, so undoing this
+            // removes it only if newgit wrote it: recorded as
+            // `newgit.credentialUseHttpPath = <host>`, in the same file.
+            let set_before = run_git(&[
+                "-C",
+                workspace.as_str(),
+                "config",
+                "--local",
+                "--get",
+                &format!("credential.{host}.useHttpPath"),
+            ])
+            .is_ok();
             config("useHttpPath", "true")?;
+            if !set_before {
+                run_git(&[
+                    "-C",
+                    workspace.as_str(),
+                    "config",
+                    "--local",
+                    "--fixed-value",
+                    "--replace-all",
+                    WROTE_USE_HTTP_PATH,
+                    &host,
+                    &host,
+                ])?;
+            }
         }
         Ok(())
+    }
+
+    /// Undo [`Self::workspace_use_credential_helper`] for every host but
+    /// those of `keep` (every host, given none), in the workspace's own
+    /// `.git/config`: so Git never asks newgit for a password to a remote
+    /// this workspace is not linked to. The hosts it was undone for.
+    pub fn workspace_forget_credential_helpers(
+        workspace: &Utf8Path,
+        keep: &[&str],
+        helper: &str,
+    ) -> Result<Vec<String>> {
+        let file = run_git(&[
+            "-C",
+            workspace.as_str(),
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "config",
+        ])?;
+        let file = Utf8PathBuf::from(file.trim());
+        if !file.is_file() {
+            return Ok(Vec::new());
+        }
+        forget_credential_helpers(&file, keep, helper)
+    }
+
+    /// [`Self::workspace_forget_credential_helpers`] for a saved copy of a
+    /// workspace's `.git/config` (an evicted workspace's).
+    pub fn config_file_forget_credential_helpers(
+        file: &Utf8Path,
+        keep: &[&str],
+        helper: &str,
+    ) -> Result<Vec<String>> {
+        if !file.is_file() {
+            return Ok(Vec::new());
+        }
+        forget_credential_helpers(file, keep, helper)
     }
 
     /// Live HEAD of a workspace clone, short form.
@@ -2365,6 +2418,167 @@ pub fn auth_env(auth: Option<&str>) -> Vec<(String, String)> {
         return Vec::new();
     };
     config_env(&[("http.extraHeader", header), ("credential.helper", "")])
+}
+
+/// Where [`GitSource::workspace_use_credential_helper`] records each host
+/// whose `useHttpPath` it set where none was: so undoing it removes only
+/// that, never one a person set.
+const WROTE_USE_HTTP_PATH: &str = "newgit.credentialUseHttpPath";
+
+/// Remove exactly what [`GitSource::workspace_use_credential_helper`]
+/// wrote from each `credential.<host>` section whose host is none of
+/// `keep`'s and that holds `helper`: `helper` itself, the one empty entry
+/// right before it (Git's "forget the helpers before this one"), and
+/// `useHttpPath` where newgit recorded writing it. Every other entry stays,
+/// in its order: a helper written by hand, an empty entry anywhere else, a
+/// `useHttpPath` that was there first, and one from before newgit recorded
+/// that (it cannot tell, so it leaves it; with no helper beside it, it asks
+/// nothing of anyone).
+///
+/// All or nothing, as Git writes its config: the edits are made to a copy,
+/// and the copy replaces `file` through `<file>.lock`, taken as Git takes
+/// it, only if `file` is still what was read. So nothing written by hand is
+/// ever lost to a step that failed part way, and a `config.lock` another
+/// Git holds leaves `file` as it was.
+fn forget_credential_helpers(file: &Utf8Path, keep: &[&str], helper: &str) -> Result<Vec<String>> {
+    let keep: Vec<String> = keep.iter().filter_map(|url| credential_host(url)).collect();
+    let original = std::fs::read(file).map_err(|source| NewgitError::io(file, source))?;
+    let git_config = |path: &Utf8Path, rest: &[&str]| {
+        let mut args = vec!["config", "--file", path.as_str()];
+        args.extend_from_slice(rest);
+        run_git(&args)
+    };
+    // Nothing matching is an error (status 1): nothing to undo.
+    let listed =
+        git_config(file, &["-z", "--get-regexp", r"^credential\..+\.helper$"]).unwrap_or_default();
+    let mut hosts: Vec<String> = Vec::new();
+    for entry in listed.split('\0').filter(|entry| !entry.is_empty()) {
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+        let Some(host) = key
+            .strip_prefix("credential.")
+            .and_then(|rest| rest.strip_suffix(".helper"))
+        else {
+            continue;
+        };
+        if value == helper
+            && !keep.iter().any(|kept| kept == host)
+            && !hosts.iter().any(|known| known == host)
+        {
+            hosts.push(host.to_owned());
+        }
+    }
+    if hosts.is_empty() {
+        return Ok(hosts);
+    }
+
+    static EDITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let copy = Utf8PathBuf::from(format!(
+        "{file}.newgit-{}-{}",
+        std::process::id(),
+        EDITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::write(&copy, &original).map_err(|source| NewgitError::io(&copy, source))?;
+    let edited = (|| -> Result<()> {
+        let wrote_use_http_path =
+            git_config(&copy, &["--get-all", WROTE_USE_HTTP_PATH]).unwrap_or_default();
+        for host in &hosts {
+            let key = format!("credential.{host}.helper");
+            // Git keeps the helpers as a list read in order, so the list is
+            // written back as it was, less newgit's entries.
+            let helpers = git_config(&copy, &["-z", "--get-all", &key]).unwrap_or_default();
+            let helpers: Vec<&str> = helpers.split_terminator('\0').collect();
+            let mut kept: Vec<&str> = Vec::new();
+            let mut previous_kept = false;
+            for value in helpers {
+                if value == helper {
+                    if previous_kept && kept.last() == Some(&"") {
+                        kept.pop();
+                    }
+                    previous_kept = false;
+                    continue;
+                }
+                kept.push(value);
+                previous_kept = true;
+            }
+            git_config(&copy, &["--unset-all", &key])?;
+            for value in kept {
+                git_config(&copy, &["--add", &key, value])?;
+            }
+            if wrote_use_http_path.lines().any(|wrote| wrote == host) {
+                // Absent (status 5) is fine: someone removed it already.
+                let _ = git_config(
+                    &copy,
+                    &[
+                        "--fixed-value",
+                        "--unset-all",
+                        &format!("credential.{host}.useHttpPath"),
+                        "true",
+                    ],
+                );
+                git_config(
+                    &copy,
+                    &["--fixed-value", "--unset-all", WROTE_USE_HTTP_PATH, host],
+                )?;
+            }
+        }
+        replace_config(file, &original, &copy)
+    })();
+    let _ = std::fs::remove_file(&copy);
+    edited.map(|()| hosts)
+}
+
+/// Make `file` hold what `edited` holds, as Git replaces a config file:
+/// through `<file>.lock`, created only if no one holds it, and renamed over
+/// `file` in one step. Refused if `file` is no longer `original`: someone
+/// changed it since it was read, and their change is not newgit's to undo.
+fn replace_config(file: &Utf8Path, original: &[u8], edited: &Utf8Path) -> Result<()> {
+    use std::io::Write as _;
+    let lock = Utf8PathBuf::from(format!("{file}.lock"));
+    let mut held = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock)
+    {
+        Ok(held) => held,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(NewgitError::Unsupported(format!(
+                "{file} is being changed by something else ({lock} exists); if no Git is \
+                 running there, remove {lock}"
+            )));
+        }
+        Err(source) => return Err(NewgitError::io(&lock, source)),
+    };
+    let written = (|| -> Result<()> {
+        if std::fs::read(file).map_err(|source| NewgitError::io(file, source))? != original {
+            return Err(NewgitError::Unsupported(format!(
+                "{file} changed while newgit was editing it; run this again"
+            )));
+        }
+        let contents = std::fs::read(edited).map_err(|source| NewgitError::io(edited, source))?;
+        held.write_all(&contents)
+            .and_then(|()| held.sync_all())
+            .map_err(|source| NewgitError::io(&lock, source))?;
+        let permissions = std::fs::metadata(file)
+            .map_err(|source| NewgitError::io(file, source))?
+            .permissions();
+        std::fs::set_permissions(&lock, permissions)
+            .map_err(|source| NewgitError::io(&lock, source))?;
+        std::fs::rename(&lock, file).map_err(|source| NewgitError::io(file, source))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&lock);
+    }
+    written
+}
+
+/// The `scheme://host[:port]` Git keys credential config on, for an http(s)
+/// URL; `None` for anything else (a local path needs no password).
+pub fn credential_host(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let scheme = &url[..url.len() - rest.len()];
+    Some(format!("{scheme}{}", rest.split('/').next()?))
 }
 
 fn run_git(args: &[&str]) -> Result<String> {

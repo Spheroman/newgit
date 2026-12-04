@@ -63,6 +63,12 @@ pub struct BranchInstance {
     /// succeeded yet (it is retried at the next checkpoint).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteBinding>,
+    /// Where this instance was registered before the project moved to
+    /// another remote (`newgit remote add --url`, #494). Moving back
+    /// registers it there again, which takes that instance back rather than
+    /// being refused because the name is taken.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved_off: Vec<RemoteBinding>,
     /// On the remote, only its owner sees it — its record, checkpoints, and
     /// forks — until its work is merged (`newgit spawn --private`): an
     /// embargo, for work the rest of the project must not see yet.
@@ -97,7 +103,30 @@ pub struct RemoteBinding {
     /// `<owner>/<name>`.
     pub project: String,
     /// The project's Git endpoint — what this workspace's `origin` fetches.
+    /// As the remote names it, which behind a proxy need not start with
+    /// [`Self::url`]: never what says which remote this is.
     pub endpoint: String,
+    /// The remote's URL as this client named it when it registered the
+    /// instance (`[remote] url`): what says which remote the binding, and
+    /// the workspace's token, belong to. `None` on a binding from before
+    /// newgit recorded it, which is on no remote: the one-time update when a
+    /// newer newgit first opens the store (`manager/binding_update.rs`)
+    /// records it or clears the binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl RemoteBinding {
+    /// Whether this is a binding to `project` on the remote at `url`, as
+    /// this client names that remote: the URL it was registered under,
+    /// never its endpoint, which behind a proxy names another host. A
+    /// binding that records no URL is on no remote.
+    pub fn is_on(&self, url: &str, project: &str) -> bool {
+        self.project == project
+            && self.url.as_deref().is_some_and(|made_under| {
+                made_under.trim_end_matches('/') == url.trim_end_matches('/')
+            })
+    }
 }
 
 /// Which concrete instance of a resource this branch instance is bound to:
@@ -249,6 +278,7 @@ impl BranchInstance {
             saved_copies: Vec::new(),
             created_at: now,
             remote: None,
+            moved_off: Vec::new(),
             updated_at: now,
         })
     }
