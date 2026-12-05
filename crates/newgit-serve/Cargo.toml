@@ -30,4 +30,5 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "proces
 tokio-util = { version = "0.7", features = ["io"] }
 toml = "1.1"
 flate2 = "1"
-ureq = { version = "3.4.2", features = ["json"] }
+# No TLS of its own: agents start from newgit_core::http.
+ureq = { version = "3.4.2", default-features = false, features = ["json", "gzip"] }

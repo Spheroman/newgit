@@ -1033,7 +1033,7 @@ impl Landing<'_> {
             "{}/repos/{}/commits/{commit}/pulls",
             self.app.github.api, self.pull.repo
         );
-        let agent = ureq::Agent::config_builder()
+        let agent = newgit_core::http::config()
             .timeout_global(Some(GITHUB_TIMEOUT))
             .http_status_as_error(false)
             .build()

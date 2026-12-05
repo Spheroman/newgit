@@ -1124,9 +1124,9 @@ const READY_CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(5)
 /// An `https://` certificate is checked against this machine's trust store,
 /// not a bundled list, so a local one trusted there (mkcert's) passes.
 fn http_answers(url: &str) -> std::result::Result<(), String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::http::config()
         .tls_config(
-            ureq::tls::TlsConfig::builder()
+            crate::http::tls()
                 .root_certs(ureq::tls::RootCerts::PlatformVerifier)
                 .build(),
         )
