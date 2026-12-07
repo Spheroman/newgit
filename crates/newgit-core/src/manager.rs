@@ -65,6 +65,10 @@ pub use reset::{HeldBack, ResetLine, ResetOutcome};
 use run_logs::{last_action_log, last_log_line};
 mod pull_request;
 pub use pull_request::PullRequestSpec;
+mod binding_update;
+use binding_update::cleared_for;
+mod relink;
+pub use relink::Relinked;
 mod stale_render;
 pub use stale_render::{PossiblyStale, StaleRender};
 mod stale_definition;
@@ -1924,7 +1928,7 @@ impl BranchManager {
             .zip(config.remote_project())
             .filter(|_| unlinked.is_none())
             .map(|(section, project)| RemoteLink::http(project, &section.url));
-        Ok(Self {
+        let manager = Self {
             store,
             installs,
             config,
@@ -1946,7 +1950,11 @@ impl BranchManager {
             touched: Mutex::new(BTreeMap::new()),
             fork_problems,
             restoring: Mutex::new(BTreeSet::new()),
-        })
+        };
+        // Before anything reads a binding: one in the format before
+        // bindings named their remote is brought to it, once.
+        manager.update_bindings();
+        Ok(manager)
     }
 
     /// Read members' public keys from `keys` instead of GitHub.
@@ -4459,20 +4467,81 @@ impl BranchManager {
         let Some(link) = &self.remote else {
             return Ok(());
         };
-        if branch.remote.is_some() {
-            return Ok(());
+        // Bound here, yet with no token of this remote's (a move back over
+        // a move cut short, which took the token and left the binding):
+        // registered again, taking back the same instance for a token
+        // scoped to it, rather than going on as the login.
+        let mut tokenless = false;
+        if let Some(bound) = &branch.remote {
+            if link.holds(bound) {
+                if !branch.workspace_path.join(".git").is_dir()
+                    || crate::remote::workspace_has_token_from(&branch.workspace_path, &link.url)?
+                {
+                    return Ok(());
+                }
+                tokenless = true;
+            } else {
+                // `[remote]` names another remote than the one this instance is
+                // registered on (a teammate's commit, an edit, a `checkout` of
+                // an older config): nothing of it, its token least of all, goes
+                // to either until `remote add` moves it.
+                return Err(NewgitError::Unsupported(format!(
+                    "`{}` is registered on {}, but [remote] names {}/{}: run `newgit remote \
+                     add` in the project's store to move it there",
+                    branch.name,
+                    bound.url.as_deref().unwrap_or(&bound.endpoint),
+                    link.url.trim_end_matches('/'),
+                    link.project
+                )));
+            }
         }
+        // Registered there before the project moved away and back: the
+        // instance there is this one, taken back rather than refused, judged
+        // by the URL it was registered under, as `[remote]` names it. A
+        // binding the one-time update cleared (it recorded no URL, and its
+        // endpoint was not `<url>/<project>.git`) asks to take back the
+        // instance of its name in the same project wherever it registers
+        // next: the remote hands it back only to its owner, as registered.
+        let adopt = tokenless
+            || branch
+                .moved_off
+                .iter()
+                .any(|left| link.holds(left) || cleared_for(left, &link.project));
         let remote = link.connect(Acting::Login)?;
         // An earlier instance of the name that `cleanup` finished while the
         // remote could not be reached is still registered there: taken off
         // first, or registering this one is refused (409).
         self.finish_remote_removal(remote.as_ref(), link, branch)?;
-        let registered = remote.register_instance(
+        let registered = match remote.register_instance(
             &link.project,
             &branch.slug,
             &branch.source_rev,
             branch.private,
-        )?;
+            adopt,
+        ) {
+            Ok(registered) => registered,
+            // A binding the update cleared, and the remote will not hand the
+            // instance back: the Worker does not know `adopt`, or the
+            // instance there is not this one's.
+            Err(NewgitError::Remote { status: 409, .. })
+                if branch
+                    .moved_off
+                    .iter()
+                    .any(|left| cleared_for(left, &link.project)) =>
+            {
+                return Err(NewgitError::Unsupported(format!(
+                    "`{name}` is already registered on {url} in {project}, and {url} will not \
+                     hand it back to this instance: it was registered before newgit recorded \
+                     remotes' URLs, so newgit cleared its binding rather than guess which \
+                     remote it was on. Spawn this work again under another name (`newgit \
+                     spawn <name> --from-checkpoint {name}/<id>` brings a checkpoint of it)",
+                    name = branch.name,
+                    url = link.url.trim_end_matches('/'),
+                    project = link.project,
+                )));
+            }
+            Err(error) => return Err(error),
+        };
         // Never assume it: a remote that does not know private instances
         // registers a public one. Stopping here keeps every sync of this
         // instance from running, so nothing of it leaves.
@@ -4483,14 +4552,15 @@ impl BranchManager {
                 link.project, branch.name
             )));
         }
-        crate::remote::write_private(
-            &crate::remote::workspace_token_path(&branch.workspace_path),
-            &registered.token,
-        )?;
+        crate::remote::write_workspace_token(&branch.workspace_path, &link.url, &registered.token)?;
         branch.remote = Some(RemoteBinding {
             project: link.project.clone(),
             endpoint: registered.endpoint.clone(),
+            url: Some(link.url.trim_end_matches('/').to_owned()),
         });
+        branch
+            .moved_off
+            .retain(|left| !link.holds(left) && !cleared_for(left, &link.project));
         branch.updated_at = Utc::now();
         self.store.save_branch_record(branch)?;
         // `origin` now fetches the endpoint, and Git asks newgit for the
@@ -9332,7 +9402,10 @@ impl BranchManager {
         // deletes the fork and revokes the workspace's token and the Git
         // passwords it holds.
         let remote_warning = match (&self.remote, &branch.remote) {
-            (Some(link), Some(binding)) => link
+            // Only on the remote it is registered on: one bound to another
+            // remote (a move that did not reach it) is not this remote's to
+            // remove, whatever instance of that name is there.
+            (Some(link), Some(binding)) if link.holds(binding) => link
                 .connect(Acting::Login)
                 .and_then(|remote| remote.remove_instance(&binding.project, &branch.slug))
                 .err()
@@ -9994,7 +10067,9 @@ impl BranchManager {
             return Ok(());
         };
         // Left on a remote this project no longer uses: no name to free here.
-        if pending.project != link.project {
+        if pending.project != link.project
+            || pending.url.trim_end_matches('/') != link.url.trim_end_matches('/')
+        {
             return Ok(());
         }
         match self.remove_finished_from_remote(remote, &pending.project, branch)? {
@@ -10078,6 +10153,8 @@ impl BranchManager {
             // one refusal (the remote holds work nothing here does) leaves
             // the instance as it is.
             let remote = match (&self.remote, &branch.remote) {
+                // Only on the remote it is registered on, as `remove`.
+                (Some(link), Some(binding)) if !link.holds(binding) => None,
                 (Some(_), Some(binding)) if dry_run => Some(FinalizedRemote::WouldRemove {
                     project: binding.project.clone(),
                 }),
@@ -10105,7 +10182,7 @@ impl BranchManager {
                         // Finished here all the same; the next `spawn` of
                         // the name takes it off before it registers.
                         Err(error) => {
-                            write_remote_removal(&pending, &binding.project)?;
+                            write_remote_removal(&pending, &link.url, &binding.project)?;
                             Some(FinalizedRemote::Left {
                                 project: binding.project.clone(),
                                 error: error.to_string(),
@@ -13698,7 +13775,6 @@ impl BranchManager {
             mains.push((merge.tracker.clone(), current, caught_up));
         }
 
-        let mut anchor = None;
         // What root is once this merge is in: its own commit, unless it
         // landed below root and root rolled up to something more.
         let mut landed_root = merged_root.clone();
@@ -13785,7 +13861,7 @@ impl BranchManager {
             // make each move is its call, not ours. Without the upload it
             // hands a write password for each tracker it may move.
             let begun = client.begin_merge(project_key, into, &base, &list, uploaded)?;
-            anchor = begun.anchor.clone();
+            let anchor = begun.anchor.clone();
             let credentials = begun.credentials;
             let writes = begun.writes;
             // What this merge may move: its password, or (sent already) none.
@@ -13855,7 +13931,7 @@ impl BranchManager {
             warnings.extend(landed.behind);
             // Where it landed is the finish's to say: `begin` cannot read
             // the merge's commits yet, which arrive after it.
-            anchor = landed.anchor.or(anchor);
+            let anchor = landed.anchor.or(anchor);
             // Merged on the remote onto what landed since this merge's base,
             // or landed below root and rolled up to (the Worker): root is
             // now the remote's, not this merge's own commit. Bring that
@@ -13982,7 +14058,6 @@ impl BranchManager {
             project_root,
             trackers,
             remote: client.map(|(_, project)| project),
-            anchor,
             server_merged,
         })
     }
@@ -15419,6 +15494,22 @@ impl BranchManager {
             }
             // Nothing in plaintext, and nothing to a stale audience (#338).
             self.refuse_plaintext(definition, rev)?;
+            // A per-user `main` rides along. Merged while no remote was
+            // linked, or before newgit encrypted anything, it is plaintext:
+            // encrypted here, since nothing else moves it (#493), then
+            // checked like everything else sent.
+            let user_main = if definition.audience == "user"
+                && let Some(main) = self.lane(&state.name).main()
+            {
+                let main = self.sealed_user_main(definition, &main, branch)?;
+                self.refuse_plaintext_main(definition, &main)?;
+                // Encrypted, but perhaps to keys the owner no longer has,
+                // when encrypting it again failed for another reason.
+                self.refuse_stale(definition, &main, Some(branch))?;
+                true
+            } else {
+                false
+            };
             self.refuse_stale(definition, rev, Some(branch))?;
             if login.is_none() {
                 login = Some(remote.me()?.login);
@@ -15432,12 +15523,7 @@ impl BranchManager {
             let pin = format!("{prefix}/pins/{rev}");
             let instance = format!("{prefix}/instances/{}", branch.slug);
             let mut refspecs = vec![format!("{pin}:{pin}"), format!("+{instance}:{instance}")];
-            if definition.audience == "user"
-                && let Some(main) = self.lane(&state.name).main()
-            {
-                // A per-user `main` merged while no remote was linked is
-                // plaintext: checked like everything else sent.
-                self.refuse_plaintext(definition, &main)?;
+            if user_main {
                 let main = format!("{prefix}/main");
                 refspecs.push(format!("+{main}:{main}"));
             }
@@ -18232,9 +18318,6 @@ pub struct MergeOutcome {
     pub remote: Option<String>,
     /// What happened to the project root after a merge into `main`.
     pub project_root: Option<String>,
-    /// Where it landed on the remote: the lowest tracker covering everything
-    /// it touched. Root, or a tracker the trackers above roll up to.
-    pub anchor: Option<String>,
     /// The branch moved on the remote since this merge's base, and the
     /// remote merged onto what it is now: `trackers` says what landed.
     pub server_merged: bool,
@@ -18781,17 +18864,19 @@ fn remote_removal_path(project_root: &Utf8Path, slug: &str) -> Utf8PathBuf {
         .join(format!("{slug}.json"))
 }
 
-/// The project a finished instance is still registered on.
+/// The remote and project a finished instance is still registered on.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PendingRemoval {
+    url: String,
     project: String,
 }
 
-fn write_remote_removal(path: &Utf8Path, project: &str) -> Result<()> {
+fn write_remote_removal(path: &Utf8Path, url: &str, project: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|source| NewgitError::io(parent, source))?;
     }
     let text = serde_json::to_string(&PendingRemoval {
+        url: url.to_owned(),
         project: project.to_owned(),
     })
     .expect("a string serializes");

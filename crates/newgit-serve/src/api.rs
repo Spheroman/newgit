@@ -2023,6 +2023,10 @@ fn create_instance(
         base_rev: Option<String>,
         #[serde(default)]
         private: bool,
+        /// Take back an instance of this name the caller registered before:
+        /// a client whose project moved to another remote and back.
+        #[serde(default)]
+        adopt: bool,
     }
     caller.require_not_instance("create instances")?;
     let spec: Spec = body(request)?;
@@ -2030,7 +2034,7 @@ fn create_instance(
         return fail(400, "name and base_rev are required");
     };
     require_part("instance name", &name)?;
-    let Some(instance) = db::create_instance(
+    let instance = match db::create_instance(
         db,
         &project.key,
         &name,
@@ -2038,12 +2042,28 @@ fn create_instance(
         &base_rev,
         caller.agent.as_deref(),
         spec.private,
-    )?
-    else {
-        return fail(
-            409,
-            format!("instance `{name}` already exists in {}", project.key),
-        );
+    )? {
+        Some(instance) => instance,
+        None => {
+            // Only the caller's own, exactly as it was registered (the same
+            // login, agent, and privacy): nothing of anyone else's is ever
+            // handed over. Every token minted for it before is revoked, so
+            // it has one: the one minted now.
+            let existing = db::instance(db, &project.key, &name)?;
+            let Some(existing) = existing.filter(|existing| {
+                spec.adopt
+                    && existing.owner == caller.login
+                    && existing.agent == caller.agent
+                    && existing.private == spec.private
+            }) else {
+                return fail(
+                    409,
+                    format!("instance `{name}` already exists in {}", project.key),
+                );
+            };
+            db::revoke_pinned(db, &project.key, Some(&name))?;
+            existing
+        }
     };
     let (token, record) = issue(
         project.app,

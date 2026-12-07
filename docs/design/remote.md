@@ -74,8 +74,10 @@ definition (`.newgit/trackers/root.toml`).
 - A spend kill switch: an hourly cron pauses the remote for everyone but
   its admins while the last 7 days' bill is over `SPEND_LIMIT_WEEKLY_USD`.
 - `newgit remote add`: a project as `<owner>/<name>`, one Artifacts repo per
-  tracker in Git, seeded with its history; branch `main`. `newgit remote show
-  [--json]` names the project and its members.
+  tracker in Git, seeded with its history; branch `main`. `--project
+  <you>/<name>` creates it as a bare name would, and `remote add --url
+  <other>` on a linked project moves it (*Moving a project between
+  remotes*). `newgit remote show [--json]` names the project and its members.
 - `newgit members add|remove <login>` (the owner, from a login) and
   `members list [--json]`.
 - `spawn` (starts root's fork in the background, nothing else), checkpoint
@@ -366,8 +368,12 @@ creates tokens by hand in the normal flow:
 
 - **`spawn` mints it.** Registering an instance with the remote returns a
   token pinned to that project and instance; the CLI keeps it inside the
-  workspace's `.git/` (never committed, never pushed) and the credential
-  helper uses it for anything run in that workspace.
+  workspace's `.git/` (never committed, never pushed), with the URL of the
+  remote that minted it beside it (`.git/newgit/token-url`), and the
+  credential helper uses it for anything run in that workspace. It is only
+  ever sent to that remote, and only while the instance's own binding says
+  it is registered there: otherwise newgit acts as the login instead, or
+  refuses (*Moving a project between remotes*).
 - **It writes its own instance and nothing else:** its fork, its
   checkpoints, its head. Acting as its owner, it reads trunk and uses the
   owner's per-user trackers. It cannot touch another instance (even the same
@@ -423,6 +429,19 @@ Git calls `newgit credential get`, and for the endpoint
 workspace's own inside a workspace, the login outside one. Nothing else in a workspace talks to
 Artifacts with plain Git.
 
+It answers only the remote the project is linked to now, at a protocol
+and host that remote named: its URL's (the project root's `origin`), and,
+inside a workspace, the endpoint's it gave that instance, while the
+instance is registered there. Behind a TLS proxy, or with serve's `--url`
+set to another name than clients use, those are different hosts, and each
+is this remote's. Nothing
+is answered for any other: a helper Git still has for another host (left
+behind by a move that did not finish) gets no password, so no remote's
+credentials reach another. Inside the workspace of a registered instance
+the answer is that instance's own token or nothing, never the login, which
+can do far more; an instance registered nowhere yet (one just moved here)
+acts as the login until its next checkpoint registers it.
+
 newgit's own Artifacts traffic (seeding, checkpoint pushes, merges,
 `clone`, `spawn --from-checkpoint`) does not go through the helper. For
 each repo it asks the Worker for a password (`POST
@@ -431,9 +450,11 @@ for one answer each in a single request, and `read` or `write`); the
 Worker checks the rules and mints a 15-minute one, and
 newgit hands it to that one `git` command as an `http.extraHeader`, in the
 environment so it never shows in the process list, with the helper
-cleared so nothing caches it. `newgit credential` can still answer for an
-Artifacts URL (asking for write, settling for read) if someone points Git
-at it by hand; that needs `useHttpPath`, or Git omits the repo path.
+cleared so nothing caches it. `newgit credential` can still answer for a
+repo URL on the remote's own host (asking for write, settling for read) if
+someone points Git at it by hand; that needs `useHttpPath`, or Git omits the
+repo path. (An Artifacts URL on the Worker is another host, so it is no
+longer answered.)
 
 The rules come from the trackers' definitions, which the Worker reads from
 each holder's `main` (`access`'s, or the tracker whose tree holds a nested
@@ -917,6 +938,146 @@ Undo stays as it is in v1, local only.
 
 ---
 
+## Moving a project between remotes
+
+`newgit remote add --url <other>` on a project linked to another remote moves
+it there ([#494]): to `newgit serve` from newgit.dev, to a dev remote and
+back. `[remote]` names the remote the project is linked to, not the one it is
+going to, so the move is careful not to act through it:
+
+- **It reads nothing from the old remote** and changes nothing there. A login
+  to the new one is all it needs. Creating the project there publishes the
+  project root's history, merged into `main` on this machine as an unlinked
+  project's first publication is, never through the old remote's `main`.
+- **`<owner>/<name>` that does not exist yet is created when the owner is
+  you,** as a bare name is. So the default, the key `[remote]` already names,
+  makes the same project on the new remote. Someone else's is refused,
+  saying which `--project` would make yours.
+- **`origin` and Git's credential config follow.** The project root's
+  `origin` is the new endpoint, and newgit's credential helper for every
+  other host leaves `.git/config`, in the repository's own config only:
+  exactly what newgit wrote. That is its helper, the one empty entry right
+  before it, and `useHttpPath` where newgit recorded setting it
+  (`newgit.credentialUseHttpPath = <host>`, written when it set one that
+  was not there). The other helpers are written back in their order, so a
+  helper or empty entry written by hand stays, and so does a `useHttpPath`
+  that was there first. One newgit set before it recorded that stays too:
+  newgit cannot tell it from a person's, and with no helper beside it, it
+  asks nothing of anyone. The rewrite is all or nothing, as Git writes its
+  config: the edits go to a copy, which replaces the file through
+  `config.lock` (refused while another Git holds it) only if the file is
+  still what was read. A step that fails part way leaves the file as it
+  was, so a helper written by hand is never lost. Every host the linked
+  remote named (as `newgit credential` answers them) keeps its config.
+- **Which remote a binding is on is the URL it was made under.** A binding
+  records the remote's URL as `[remote]` named it at registration
+  (`url`), beside the endpoint the remote reported. The endpoint is not the
+  test: behind a TLS proxy, or with `localhost` for `127.0.0.1`, a remote
+  names its endpoints otherwise than its URL. A binding that records no
+  URL is on no remote (*Bindings from before URLs* below).
+- **Instances bound anywhere else are registered nowhere.** Judged from each
+  instance's binding, never from what `[remote]` said before, so running
+  `remote add` again finishes a move that was interrupted, and `remote
+  delete` followed by `remote add --url <other>` moves the instances too.
+  The order is what makes it safe to stop anywhere. The tokens go first
+  (the workspace's and the evicted copy), since nothing can be sent once
+  they are gone. Git's config is next: the workspace's `origin` fetches the
+  new endpoint, its credential config names only the new host, and an
+  evicted workspace's saved Git config loses the other hosts. The binding
+  goes last, kept as `moved_off` in the record, because the binding is what
+  lets running `remote add` again finish the move. The next checkpoint
+  registers the instance on the new remote, the same retry an instance whose
+  registration failed takes. An instance that could not be moved (its
+  `.git/config` locked) is named, and `remote add` exits non-zero saying to
+  run it again.
+- **A token is sent only while two things say it may be.** Every read of a
+  workspace token (`RemoteLink`, `newgit credential`, checkpoint sync)
+  checks the instance's own binding record: it must be on the remote
+  `[remote]` names. The token must also have been minted there. Each one has
+  that remote's URL beside it (`.git/newgit/token-url`). Otherwise nothing
+  is sent: `newgit credential` and other reads act as the login, and a
+  checkpoint refuses to sync, saying the instance is registered on another
+  remote and to run `newgit remote add` to move it. So `[remote]` changing
+  with no `remote add` on this machine sends nothing to the remote it names
+  now. That covers a teammate's commit, an edit by hand, or a `checkout` or
+  `undo` restoring an older config. `newgit credential` also answers only
+  the linked remote's protocols and hosts. The token is read only after
+  the binding and who minted it say it may be sent, and both are read
+  again after it: registration elsewhere writes who minted the token, then
+  the token, then the binding, so a token read in the middle of that is
+  never taken for the one the checks were about.
+- **A token that names no remote is never sent, and never stamped.** The
+  `remote add` sweep removes it, as it removes a token beside a binding to
+  another remote or to none (registration wrote the token and saving the
+  binding failed). An eviction keeps a token only with the remote that
+  minted it, and `start` gives it back only while the binding is on the
+  linked remote and that remote minted it. `start` also strips newgit's
+  helper for every other host from the config it replays.
+- **Moving back takes the instance back.** The old remote still has the
+  instance (the move never changed it), so registering the same name there
+  again would be refused (`409`). An instance whose record says it was
+  registered there (`moved_off`, matched by the URL it was registered
+  under, so a proxy in front of serve does not stop it) asks to `adopt` it
+  instead: serve hands its owner the instance as it was (the same login,
+  agent, and privacy) with a new token and revokes the tokens minted for
+  it before; anyone else, or the name alone, is still refused. An instance
+  bound to the linked remote without a token of its own (a move back over
+  a move cut short, which took the token and left the binding) asks to
+  `adopt` itself too, for a token scoped to it, rather than going on as
+  the login. The Worker does not know `adopt` and
+  still refuses, so on newgit.dev a moved-back instance does not sync until
+  it is respawned; nothing new is built on the Worker, which 0.12.0
+  deletes.
+- **It says what it moved, and what it left.**
+
+### Bindings from before URLs
+
+Before this, a binding recorded only the endpoint, and a workspace token
+nothing of who minted it. Nothing at runtime falls back to guessing from
+those: there is no reading of which remote a binding is on from its
+endpoint, and no trusting a token beside a binding that vouches for it.
+Instead, the first time a newer newgit opens a store (any command), it
+brings each instance's binding to the current format once, on this machine
+alone, sending nothing to any remote:
+
+- **A binding whose endpoint is exactly `<url>/<project>.git`** for the
+  project's `[remote]` records that URL. Its workspace token, and the copy
+  an eviction saved (`.newgit/state/<slug>/evicted/token`), are stamped
+  with it first. This is every instance on newgit.dev: it goes on syncing
+  with nothing to do.
+- **Any other binding with no URL is cleared,** behind a proxy included,
+  since nothing on this machine says which remote it is on. Its tokens go
+  first (the evicted copy too), then the binding, which is kept in
+  `moved_off` with no URL. Its next checkpoint registers it again and asks
+  to `adopt` the instance of its name in that project: serve hands it back
+  only to its owner, as it was registered, with a new token, revoking the
+  old ones. The Worker does not know `adopt` and refuses the name, so on
+  newgit.dev a cleared instance is respawned (`spawn --from-checkpoint`
+  brings its work); the checkpoint says so.
+- **A token that names no remote beside a binding that records its URL,
+  or beside none,** is deleted: nothing says whose it is.
+
+It says on stderr, once, which instances it updated and which it cleared.
+Each step is safe to repeat (tokens before bindings, as a move does), and
+it is recorded as done (`.newgit/local/updates/remote-urls`) only after
+every instance was updated, so one cut short, or an instance another
+command held, is finished by the next command. A record it cannot read is
+named, stays on no remote, and is tried again each time.
+
+> **Decision (loud, 2026-12-02): the old remote's checkpoints and per-user
+> trackers stay where they are.** The move carries what this machine has;
+> what only the old remote has (its checkpoints, instances and forks,
+> branches other than `main`, every member's per-user trackers, any of its
+> `main` not pulled here) stays on it, and `remote add` says so. Copying it
+> would need a login to the old remote, which the move must not need, and a
+> client can only copy what it may read: another member's per-user tracker
+> and private instance are not, so a client-side copy would be partial
+> without saying where. Nothing is lost by not copying: the old remote is
+> untouched, and `remote add --url <old>` moves back (on `newgit serve`,
+> instances included). A whole remote's move,
+> every project with everyone's state, is a server-side copy: for
+> newgit.dev, the cutover's ([#463] step 5).
+
 ## The GitHub webhook
 
 > On `newgit serve` (serve.md, decision 11) the same event lands through
@@ -1116,7 +1277,10 @@ tree on any machine. Cleanup drops unrooted pins and runs
 A checkpoint syncs a tracker by pushing its pin and the instance's branch
 (and, for a per-user tracker, its `main`) to that tracker's repo. A push
 sends only objects reachable from the refs pushed, so no other tracker's
-content can ride along. That checkpoint is the only way a per-user
+content can ride along. A per-user `main` holding plaintext (merged while
+no remote was linked, or before encryption) is encrypted by the checkpoint
+before it is sent, as a new history in its place; the plaintext rev stays on
+this machine, unsent ([#493]). That checkpoint is the only way a per-user
 tracker's `main` reaches the remote today: `tracker capture --from-store`
 and `tracker merge` move it locally only, and a tracker no instance binds
 cannot be pushed at all ([#224]).
@@ -1396,6 +1560,9 @@ Resolved loudly; each is reversible.
     the change onto `main`, with clients run locally and services
     optionally run in the preview, their exports rendered locally. A preview
     replaces where a tracker's resources run, never a role ([#229]).
+14. **Moving a project to another remote carries what this machine has,**
+    never what only the old remote has (*Moving a project between
+    remotes*).
 
 ## Open Questions
 
@@ -1503,6 +1670,8 @@ leans on:
 [#464]: https://github.com/Spheroman/newgit/issues/464
 [#473]: https://github.com/Spheroman/newgit/issues/473
 [#474]: https://github.com/Spheroman/newgit/issues/474
+[#493]: https://github.com/Spheroman/newgit/issues/493
+[#494]: https://github.com/Spheroman/newgit/issues/494
 [#501]: https://github.com/Spheroman/newgit/issues/501
 [#510]: https://github.com/Spheroman/newgit/issues/510
 [#511]: https://github.com/Spheroman/newgit/issues/511

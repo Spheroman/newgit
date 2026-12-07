@@ -129,6 +129,9 @@ struct Run {
     /// A push into a store, counted while it runs: a tracker moving out of
     /// that store waits for it before removing what it had there.
     pushing: Option<crate::landing::Pushing>,
+    /// A view in the endpoint's cache, counted while it is served: garbage
+    /// collection keeps it.
+    served: Option<crate::maintenance::Served>,
 }
 
 impl Run {
@@ -140,6 +143,7 @@ impl Run {
             allowed,
             tracker: !matches!(named, RepoRef::Fork { .. }),
             pushing: None,
+            served: None,
         }
     }
 }
@@ -242,6 +246,7 @@ fn authorize_repo(
             allowed: vec![LANDING.to_owned()],
             tracker: false,
             pushing: None,
+            served: None,
         });
     }
     let authorized = api::authorize(&project, &db, &caller, &repo, write)?;
@@ -331,6 +336,7 @@ pub async fn endpoint(app: Arc<App>, request: Request<Body>) -> Response<Body> {
                     allowed: Vec::new(),
                     tracker: false,
                     pushing: None,
+                    served: None,
                 };
                 return run_git(app, run, ask, request).await;
             }
@@ -359,6 +365,9 @@ pub async fn endpoint(app: Arc<App>, request: Request<Body>) -> Response<Body> {
         }
         Err(error) => return refused(&HttpError::internal(error)),
     };
+    // Counted before the lock is let go of: garbage collection empties the
+    // cache holding it, and keeps a view being served.
+    let served = app.serving.start(&view);
     drop(_held);
     let run = Run {
         git_dir: view,
@@ -366,6 +375,7 @@ pub async fn endpoint(app: Arc<App>, request: Request<Body>) -> Response<Body> {
         allowed: Vec::new(),
         tracker: false,
         pushing: None,
+        served: Some(served),
     };
     run_git(app, run, ask, request).await
 }
@@ -647,7 +657,7 @@ async fn run_git(app: Arc<App>, run: Run, ask: Ask, request: Request<Body>) -> R
     // A push to a tracker's own refs (not a fork's) may move a `main` that
     // definitions are read from.
     let moves_trackers = ask.service == Service::Receive && !ask.advertise && run.tracker;
-    let pushing = run.pushing;
+    let (pushing, served) = (run.pushing, run.served);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return refused(&HttpError::internal(error)),
@@ -678,6 +688,7 @@ async fn run_git(app: Arc<App>, run: Run, ask: Ask, request: Request<Body>) -> R
             let _ = stderr.read_to_string(&mut text).await;
             let _ = child.wait().await;
             drop(pushing);
+            drop(served);
             drop(permit);
             if moves_trackers {
                 app.trackers_moved();

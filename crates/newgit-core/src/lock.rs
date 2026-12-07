@@ -67,6 +67,18 @@ impl InstanceLock {
     /// Take `slug`'s lock, waiting for whoever holds it now. `name` is only
     /// for the messages.
     pub(crate) fn acquire(dir: &Utf8Path, slug: &str, name: &str) -> Result<Self> {
+        Self::take(dir, slug, Some(name)).map(|lock| lock.expect("a lock waited for is taken"))
+    }
+
+    /// Take `slug`'s lock only if nobody holds it now: `None` when someone
+    /// does, this process included.
+    pub(crate) fn try_acquire(dir: &Utf8Path, slug: &str) -> Result<Option<Self>> {
+        Self::take(dir, slug, None)
+    }
+
+    /// Take `slug`'s lock, waiting for whoever holds it when `waiting` names
+    /// the instance for the messages; without it, `None` if it is held.
+    fn take(dir: &Utf8Path, slug: &str, waiting: Option<&str>) -> Result<Option<Self>> {
         create_dir_all(dir)?;
         let path = lock_path(dir, slug);
         let mut announced = false;
@@ -81,6 +93,9 @@ impl InstanceLock {
             match file.try_lock() {
                 Ok(()) => {}
                 Err(TryLockError::WouldBlock) => {
+                    let Some(name) = waiting else {
+                        return Ok(None);
+                    };
                     if let Some(pid) = held_by_ancestor(&path, slug) {
                         return Err(NewgitError::NestedCommand {
                             instance: name.to_owned(),
@@ -110,11 +125,11 @@ impl InstanceLock {
             file.set_len(0)
                 .and_then(|()| writer.write_all(token.as_bytes()))
                 .map_err(|source| NewgitError::io(&path, source))?;
-            return Ok(Self {
+            return Ok(Some(Self {
                 slug: slug.to_owned(),
                 token,
                 file,
-            });
+            }));
         }
     }
 

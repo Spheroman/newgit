@@ -12,4 +12,7 @@
   still finishes locally, says what it left there, and the next `spawn`
   of the name takes it off before registering. It never deletes work the
   remote holds that no checkpoint, branch, or tag here does: that
-  instance is left as it is, with how to bring the work here.
+  instance is left as it is, with how to bring the work here. `cleanup`
+  and `remove` take an instance off the remote it is registered on and
+  no other: when `[remote]` names a different one, an instance of that
+  name there is left alone.
