@@ -19,6 +19,24 @@ fn fake_token(id: &str) -> String {
     format!("ngt_{encoded}.sig")
 }
 
+/// Git's `Authorization: Basic` value for `user:password`: standard
+/// base64, padded.
+fn basic_auth(user: &str, password: &str) -> String {
+    let url_safe = base64_url(format!("{user}:{password}").as_bytes());
+    let mut standard: String = url_safe
+        .chars()
+        .map(|c| match c {
+            '-' => '+',
+            '_' => '/',
+            c => c,
+        })
+        .collect();
+    while !standard.len().is_multiple_of(4) {
+        standard.push('=');
+    }
+    format!("Basic {standard}")
+}
+
 fn base64_url(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::new();
@@ -100,6 +118,19 @@ struct State {
     /// Failure injection: answer a request for several credentials with
     /// one fewer than it asked.
     short_credentials: bool,
+    /// `(project, instance)` → `(owner, private)`, for every instance
+    /// registered and not removed: registering one again is the real
+    /// remote's 409, unless its owner asks to adopt it.
+    instances: BTreeMap<(String, String), (String, bool)>,
+    /// Put into every instance token this remote mints, so two fake
+    /// remotes never mint the same one. Empty by default.
+    token_label: String,
+    /// How many instance tokens this remote has minted.
+    minted: usize,
+    /// Answer Git only for a password this remote issued (the login, or an
+    /// instance token it minted), as a real remote checks it; otherwise
+    /// any password will do.
+    git_needs_a_token: bool,
 }
 
 /// A tracker's definition as the remote reads it, from `access`'s `main`:
@@ -228,7 +259,7 @@ impl FakeRemote {
                         &thread_state,
                         &thread_repos,
                         &path,
-                        basic,
+                        basic.then_some(token.as_str()),
                         &git_protocol,
                         gzipped,
                         &body,
@@ -273,7 +304,7 @@ fn git_endpoint(
     state: &Mutex<State>,
     repos: &Utf8Path,
     path: &str,
-    basic: bool,
+    basic: Option<&str>,
     protocol: &str,
     gzipped: bool,
     body: &[u8],
@@ -287,7 +318,14 @@ fn git_endpoint(
         reply.extend_from_slice(content);
         reply
     };
-    if !basic {
+    let issued = |header: &str| {
+        let state = state.lock().expect("state");
+        !state.git_needs_a_token
+            || std::iter::once(fake_token(LOGIN_TOKEN_ID))
+                .chain(state.instance_tokens.keys().cloned())
+                .any(|token| basic_auth("x", &token) == header)
+    };
+    if !basic.is_some_and(issued) {
         return respond(401, "www-authenticate: Basic realm=\"newgit\"\r\n", b"");
     }
     let (project, service) = path
@@ -703,17 +741,37 @@ fn route(
         }
         ("POST", ["v1", "projects", owner, project, "instances"]) => {
             let name = body["name"].as_str().unwrap_or_default();
-            if body["private"].as_bool() == Some(true) && !state.ignores_private {
+            let private = body["private"].as_bool() == Some(true) && !state.ignores_private;
+            let key = (format!("{owner}/{project}"), name.to_owned());
+            // Taken: refused, as the real remote refuses, unless its owner
+            // adopts it as it was registered.
+            if let Some((registered_by, was_private)) = state.instances.get(&key).cloned()
+                && (body["adopt"].as_bool() != Some(true)
+                    || registered_by != caller
+                    || was_private != private)
+            {
+                return (
+                    409,
+                    json!({ "error": format!("instance `{name}` already exists in {}", key.0) }),
+                );
+            }
+            if private {
                 state.private.insert(name.to_owned());
             }
-            let instance_token = fake_token(&format!("tok_instance_{name}"));
+            state.instances.insert(key, (caller.clone(), private));
+            let mut id = format!("tok_{}instance_{name}", state.token_label);
+            if state.minted > 0 && !state.token_label.is_empty() {
+                id.push_str(&format!("_{}", state.minted));
+            }
+            state.minted += 1;
+            let instance_token = fake_token(&id);
             state
                 .instance_tokens
                 .insert(instance_token.clone(), caller.clone());
             let mut created = instance_json(&state, &caller, name);
             created["endpoint"] = json!(format!("{}/{owner}/{project}.git", state.base));
             created["token"] = json!(instance_token);
-            created["token_id"] = json!(format!("tok_instance_{name}"));
+            created["token_id"] = json!(id);
             (201, created)
         }
         (
@@ -763,6 +821,9 @@ fn route(
             (200, instance_json(&state, &caller, name))
         }
         ("DELETE", ["v1", "projects", owner, project, "instances", name]) => {
+            state
+                .instances
+                .remove(&(format!("{owner}/{project}"), (*name).to_owned()));
             for tracker in state.forks.remove(*name).unwrap_or_default() {
                 let _ = std::fs::remove_dir_all(repo_url(&format!(
                     "{owner}.{project}.i.{name}.{tracker}"

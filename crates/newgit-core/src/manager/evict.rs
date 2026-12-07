@@ -241,9 +241,14 @@ impl BranchManager {
             .map_err(|error| NewgitError::io(&state, std::io::Error::other(error)))?;
             crate::remote::write_private(&state.join("saved.json"), &text)?;
             // The workspace's own remote token lives in its `.git/`; kept
-            // beside the instance's state so the restored workspace pushes
-            // as this one.
-            if let Some(token) = crate::remote::workspace_token(&workspace)? {
+            // beside the instance's state, with the remote that minted it,
+            // so the restored workspace pushes as this one. One that names
+            // no remote is never sent, so it is not kept.
+            if let (Some(token), Some(url)) = (
+                crate::remote::workspace_token(&workspace)?,
+                crate::remote::workspace_token_url(&workspace)?,
+            ) {
+                crate::remote::write_private(&state.join("token-url"), &url)?;
                 crate::remote::write_private(&state.join("token"), &token)?;
             }
             // Last, right before the move: nothing may have come to sit in
@@ -593,7 +598,7 @@ impl BranchManager {
     /// What an eviction keeps beside the instance's state: `saved.json`
     /// ([`EvictState`]), the workspace's `.git/config` and hooks, and its
     /// remote token.
-    fn evict_state_dir(&self, branch: &BranchInstance) -> Utf8PathBuf {
+    pub(super) fn evict_state_dir(&self, branch: &BranchInstance) -> Utf8PathBuf {
         self.store.instance_state_dir(&branch.slug).join("evicted")
     }
 
@@ -1107,12 +1112,23 @@ impl BranchManager {
             self.apply_sparse_to(branch, true)?;
         }
         self.ensure_workspace_excludes(branch)?;
+        // The saved token comes back only to an instance registered on the
+        // remote `[remote]` names, and only if that remote minted it. One
+        // the project moved away from has no binding, and registers on the
+        // new remote at its next checkpoint instead; one bound to another
+        // remote than `[remote]` names (a move not finished for it) gets
+        // nothing back. A saved token that names no remote is never
+        // given back.
         let state = self.evict_state_dir(branch);
-        if let Ok(token) = std::fs::read_to_string(state.join("token")) {
-            crate::remote::write_private(
-                &crate::remote::workspace_token_path(&workspace),
-                token.trim(),
-            )?;
+        if let (Some(link), Some(bound), Ok(token), Ok(minted_by)) = (
+            &self.remote,
+            &branch.remote,
+            std::fs::read_to_string(state.join("token")),
+            std::fs::read_to_string(state.join("token-url")),
+        ) && link.holds(bound)
+            && minted_by.trim().trim_end_matches('/') == link.url.trim_end_matches('/')
+        {
+            crate::remote::write_workspace_token(&workspace, &link.url, token.trim())?;
         }
         self.ensure_workspace_push(branch)?;
         if let Some(remote) = &branch.remote {
@@ -1159,6 +1175,18 @@ impl BranchManager {
             &saved.git,
             &state,
         )?);
+        // The saved config may name a remote the project has since moved
+        // off: Git never asks newgit for a password to that one.
+        let own = self
+            .remote
+            .as_ref()
+            .map(|link| link.own_urls(branch.remote.as_ref()))
+            .unwrap_or_default();
+        GitSource::workspace_forget_credential_helpers(
+            &workspace,
+            &own.iter().map(String::as_str).collect::<Vec<_>>(),
+            &format!("!{} credential", sh_quote(&newgit_program())),
+        )?;
         crate::evict::pause_point("restore-after-git");
         crate::evict::fail_point("restore-after-git")?;
         warnings.extend(crate::evict::reapply_files(&workspace, &saved.files));

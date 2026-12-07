@@ -46,6 +46,13 @@ newgit serve --data /var/lib/newgit --listen 0.0.0.0:8484 \
 newgit remote add --url https://git.example.com
 ```
 
+On a project already linked to newgit.dev, that `remote add` moves it: it
+needs a login to the new server only, publishes what the project root has,
+points `origin` and Git's credentials at the server, and leaves newgit.dev's
+checkpoints and per-user trackers there, saying so ([remote.md](remote.md),
+*Moving a project between remotes*). Moving everyone's state is the
+cutover's server-side copy, not this.
+
 `--github <file>` (or `NEWGIT_SERVE_GITHUB`) says what GitHub is to this
 server (decision 11); without it there are no webhooks and no exports.
 
