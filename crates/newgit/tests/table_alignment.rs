@@ -191,7 +191,6 @@ paths = ["src"]
 // longer than the old hardcoded width of 9.
 const LONG_AUDIENCE_TRACKER: &str = r#"audience = "project-devs"
 storage = "remote"
-merge_with_source = true
 paths = ["notes"]
 "#;
 

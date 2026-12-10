@@ -213,7 +213,7 @@ DB_URL = "postgres://x"
     );
     std::fs::write(
         store.paths().trackers.join("notes.toml"),
-        "audience = \"user\"\nstorage = \"local\"\nmerge_with_source = false\npaths = []\nresources = [\"ghost\"]\n",
+        "audience = \"user\"\nstorage = \"local\"\npaths = []\nresources = [\"ghost\"]\n",
     )
     .expect("tracker");
 

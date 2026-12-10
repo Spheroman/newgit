@@ -278,7 +278,7 @@ fn history_that_once_committed_a_file_now_outside_git_composes_unchanged() {
 
     let manager = BranchManager::open(store.clone()).expect("manager");
     manager
-        .create_tracker("env", "user", Storage::Local, false)
+        .create_tracker("env", "user", Storage::Local)
         .expect("tracker");
     manager
         .track_paths("env", &[Utf8PathBuf::from(".env.local")])

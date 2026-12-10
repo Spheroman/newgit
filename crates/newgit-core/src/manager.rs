@@ -7261,13 +7261,8 @@ impl BranchManager {
                 .join(format!("{}.toml", companion.name));
             if !tracker_path.exists() {
                 trackers_created.push(
-                    self.create_tracker(
-                        companion.name,
-                        companion.audience,
-                        Storage::Local,
-                        companion.merge_with_source,
-                    )?
-                    .path,
+                    self.create_tracker(companion.name, companion.audience, Storage::Local)?
+                        .path,
                 );
             }
         }
@@ -8762,9 +8757,8 @@ impl BranchManager {
         name: &str,
         audience: &str,
         storage: Storage,
-        merge_with_source: bool,
     ) -> Result<AddTrackerOutcome> {
-        self.create_tracker_in_role(name, audience, storage, merge_with_source, None)
+        self.create_tracker_in_role(name, audience, storage, None)
     }
 
     /// [`Self::create_tracker`], filling `role` when one is given.
@@ -8773,7 +8767,6 @@ impl BranchManager {
         name: &str,
         audience: &str,
         storage: Storage,
-        merge_with_source: bool,
         role: Option<&str>,
     ) -> Result<AddTrackerOutcome> {
         validate_name(name)?;
@@ -8791,13 +8784,7 @@ impl BranchManager {
                  the tracker with `--storage local`"
             )));
         }
-        let definition = TrackerDefinition::new(
-            name,
-            audience.to_owned(),
-            storage,
-            merge_with_source,
-            Vec::new(),
-        )?;
+        let definition = TrackerDefinition::new(name, audience.to_owned(), storage, Vec::new())?;
         let definition = match role {
             Some(role) => definition.with_role(role)?,
             None => definition,
@@ -8827,7 +8814,6 @@ impl BranchManager {
         audience: Option<&str>,
         storage: Option<Storage>,
         role: Option<&str>,
-        merge_with_source: bool,
     ) -> Result<ForkTrackerOutcome> {
         validate_name(name)?;
         if !crate::tracker::name_fits_id(name) {
@@ -8895,7 +8881,7 @@ impl BranchManager {
                  {shown}`, then `newgit tracker merge {shown}`)"
             )));
         }
-        let fork = from.fork_as(name, audience, storage, merge_with_source, role.clone())?;
+        let fork = from.fork_as(name, audience, storage, role.clone())?;
         let upstream_role_added = from.role.is_none();
         let upstream_updated = if upstream_role_added {
             Some(from.with_role(&role)?)

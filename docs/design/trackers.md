@@ -114,8 +114,7 @@ authoritative list; in short:
 | `requires` | Trackers or roles this one needs: bound with it, and not droppable while it is bound. |
 | `git` | Whether its content is committed with Git. `false` (the default): never in the workspace's Git, excluded, never committed, captured by newgit from the files at checkpoint. `true`: a tracker in Git, committed with Git and split into its own history. Written only when `true`. |
 | `maintainers` | Who may merge changes to it: `owner`, `project-devs`, or `user:<login>`; by default its audience. See *Who may change what*. |
-| `merge_with_source` | Whether a source merge carries this tracker's bound state with it. Default `false`. |
-| `merge` *(planned)* | `with-change` (merged together with whatever else a change touched) or `explicit` (only by `newgit tracker merge`; env files). Would replace `merge_with_source`. Not accepted today. |
+| `merge` *(planned)* | `with-change` (merged together with whatever else a change touched) or `explicit` (only by `newgit tracker merge`; env files). Not accepted today. |
 | `production` *(planned)* | Production content: agent and instance tokens may not bind it, and its resources' destructive hooks are refused. Not accepted today. |
 
 There is one kind of tracker. `git` says only where its content lives: in
@@ -1350,10 +1349,9 @@ or roles); resources have `depends_on` (resources or trackers; roles
 planned) — one model.
 
 Env-file trackers move by `newgit tracker merge <tracker>`, which promotes
-an instance's revision to the tracker's `main`. Today `merge_with_source`
-decides whether a source merge carries a tracker too; the planned `merge`
-key would replace it, and `explicit` trackers would never be carried by
-`newgit merge`.
+an instance's revision to the tracker's `main`. The planned `merge` key
+would let a tracker choose, and `explicit` trackers would never be carried
+by `newgit merge`.
 
 ---
 

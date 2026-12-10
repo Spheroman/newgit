@@ -19,8 +19,8 @@ filename, never from a key inside the file.
 Every key below is the complete list for its table: a key newgit does not
 recognize is an error naming the file, the key, and what was expected, never
 a line quietly skipped. A misspelled `ownership` would otherwise decide what
-`newgit remove` may delete, and a misspelled `merge_with_source` would decide
-whether a lane travels with a merge — both by defaulting, silently.
+`newgit remove` may delete, and a misspelled `git` would keep a tracker out
+of Git — both by defaulting, silently.
 
 ```
 .newgit/                 root's, except trackers/
@@ -419,7 +419,6 @@ resources = ["staging-tunnel"]
 | --- | --- | --- | --- | --- |
 | `audience` | string | yes | — | who may read it. `public`, `project-devs`, `user` (each user gets their own copy), or `user:<login>`. Only `public` ships in an `export --to` without an explicit `--include`. Where a tracker in Git ships to a remote is `export`'s to say, never its audience's. |
 | `storage` | string | yes | — | `local` or `remote` — where synced state lives. `remote` needs a `[remote]` in `config.toml`; checkpoint sync then pushes the tracker there. |
-| `merge_with_source` | bool | no | `false` | meant to say whether a source merge carries this tracker's state with it. Accepted and stored, but nothing reads it yet: `newgit merge` merges every tracker the instance changed. |
 | `mount` | string | no | `.` | where the tracker's own root sits inside the parent that defines it (`apps/electron`). `.` is an overlay beside the parent's files. A tracker in Git may be mounted at `.newgit/trackers`, beside `access`, to govern the definitions it claims (see `maintainers`); no other mount may reach into `.git` or `.newgit`. A tracker outside Git may have a mount too; it is never pinned. |
 | `follow` | string | no | `main` | the ref of the tracker's own history that `newgit pull <tracker>` (or `newgit pull`, for every one) brings in. Trackers outside Git ignore it. |
 | `paths` | array of strings | no | `[]` | its claims, relative to the mount, normalized first (`./.env.local` is `.env.local`). `!` excludes (`[".", "!dist/"]`): an excluded path is owned by the longest other claim that reaches it, or by nothing. Must not be absolute, contain `..`, or reach into `.git` or `.newgit` in any case (`.GIT` too). `.` must be a tracker's only claim. May be empty for a tracker that only receives resource deposits (`into_tracker`) or only brings `resources`: such a tracker has nothing in the workspace, so `tracker drop` (and `tracker use` swapping it out of its role) skips the capture, and `tracker list` shows it after the ownership tree with what deposits into it and what it brings. |

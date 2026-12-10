@@ -474,10 +474,9 @@ What it guarantees, and its limits:
 - A teammate on an older newgit sees ciphertext, and a capture of theirs
   would push plaintext.
 
-`merge_with_source` is written to every definition but nothing reads it
-yet. `newgit merge` merges trackers in Git, and trackers outside Git move only
-through `tracker merge`. [`trackers.md`](trackers.md) plans to replace it
-with `merge = "with-change" | "explicit"`.
+`newgit merge` merges trackers in Git, and trackers outside Git move only
+through `tracker merge`. [`trackers.md`](trackers.md) plans a per-tracker
+`merge = "with-change" | "explicit"` key for choosing otherwise.
 
 ---
 

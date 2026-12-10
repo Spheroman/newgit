@@ -65,7 +65,7 @@ fn setup(temp: &Utf8Path) -> MetadataStore {
     std::fs::write(repo.join(".env.local"), ENV).expect("write env");
     let manager = BranchManager::open(store.clone()).expect("manager");
     manager
-        .create_tracker("env", "user", Storage::Local, false)
+        .create_tracker("env", "user", Storage::Local)
         .expect("create env");
     manager
         .track_paths("env", &[Utf8PathBuf::from(".env.local")])

@@ -25,7 +25,6 @@ pub struct CompanionFile {
 pub struct CompanionTracker {
     pub name: &'static str,
     pub audience: &'static str,
-    pub merge_with_source: bool,
 }
 
 pub const RESOURCE_TEMPLATES: &[ResourceTemplate] = &[
@@ -215,7 +214,6 @@ action = "prepare"
         companion_trackers: &[CompanionTracker {
             name: "db-snapshots",
             audience: "project-devs",
-            merge_with_source: false,
         }],
         contents: r#"# ADD IT AS `database`: `newgit resource add database --template postgres`.
 # Every variable this file publishes is named after the resource, so that
@@ -350,7 +348,6 @@ mv .postgres/restoring .postgres/data
         companion_trackers: &[CompanionTracker {
             name: "db-snapshots",
             audience: "project-devs",
-            merge_with_source: false,
         }],
         contents: r#"# ADD IT AS `database` (`newgit resource add database --template
 # command-snapshot`) and the export below is `DATABASE_URL`, which most
@@ -443,7 +440,6 @@ RESOURCE_URL = "postgres://localhost/{{branch.slug}}"
         companion_trackers: &[CompanionTracker {
             name: "db-snapshots",
             audience: "project-devs",
-            merge_with_source: false,
         }],
         contents: r#"# ADD IT AS `database` (`newgit resource add database --template
 # command-snapshot-migrations`) and the export below is `DATABASE_URL`, which
@@ -540,7 +536,6 @@ RESOURCE_URL = "postgres://localhost/{{branch.slug}}"
         companion_trackers: &[CompanionTracker {
             name: "db-snapshots",
             audience: "project-devs",
-            merge_with_source: false,
         }],
         contents: r#"# ADD IT AS `database`: `newgit resource add database --template compose`.
 # Every variable this file publishes is named after the resource, so that
@@ -669,7 +664,6 @@ command = "docker compose down --volumes --remove-orphans"
         companion_trackers: &[CompanionTracker {
             name: "db-snapshots",
             audience: "project-devs",
-            merge_with_source: false,
         }],
         contents: r#"ownership = "branch"
 

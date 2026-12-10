@@ -139,7 +139,7 @@ fn setup(
     let mut manager = BranchManager::open(store).expect("manager");
     if owner == Owner::Tracker {
         manager
-            .create_tracker("env", "user", Storage::Local, false)
+            .create_tracker("env", "user", Storage::Local)
             .expect("create tracker");
         manager
             .track_paths("env", &[Utf8PathBuf::from("config/app.env")])

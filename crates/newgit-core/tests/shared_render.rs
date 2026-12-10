@@ -269,7 +269,7 @@ fn capture_reverses_every_resources_values_in_a_shared_file() {
         &WEB.replace("ownership", "depends_on = [\"env\"]\nownership"),
     );
     let m = BranchManager::open(store).expect("manager");
-    m.create_tracker("env", "user", Storage::Local, false)
+    m.create_tracker("env", "user", Storage::Local)
         .expect("create tracker");
     m.track_paths("env", &[Utf8PathBuf::from(".env.local")])
         .expect("track");

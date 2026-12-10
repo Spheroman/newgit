@@ -9,7 +9,7 @@ use newgit_core::tracker::TrackerDefinition;
 fn definition(text: &str) -> newgit_core::Result<TrackerDefinition> {
     let dir = tempfile::tempdir().expect("a scratch dir");
     let path = Utf8PathBuf::from_path_buf(dir.path().join("env.toml")).expect("a UTF-8 path");
-    let whole = format!("storage = \"local\"\nmerge_with_source = true\npaths = [\".\"]\n{text}");
+    let whole = format!("storage = \"local\"\npaths = [\".\"]\n{text}");
     std::fs::write(&path, whole).expect("the definition written");
     TrackerDefinition::from_file("env", &path)
 }

@@ -251,14 +251,13 @@ fn a_secret_behind_a_merge_is_found() {
 
     let manager = BranchManager::open(store).expect("manager");
     manager
-        .create_tracker("env", "user", Storage::Local, false)
+        .create_tracker("env", "user", Storage::Local)
         .expect("tracker");
     let mut all: Vec<TrackerDefinition> = vec![manager.root_tracker().clone()];
     let mut env = TrackerDefinition::new(
         "env",
         "user".to_owned(),
         Storage::Local,
-        false,
         vec![Utf8PathBuf::from(".env.local")],
     )
     .expect("definition");

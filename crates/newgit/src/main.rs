@@ -540,10 +540,6 @@ enum TrackerCommand {
         /// `project-devs`; for a fork, its upstream's, and never wider
         #[arg(long)]
         audience: Option<String>,
-        /// Write `merge_with_source = true`. Nothing reads it yet: `newgit
-        /// merge` merges every tracker the instance changed
-        #[arg(long)]
-        merge_with_source: bool,
         /// Where synced state lives: `local`, or `remote` (needs a `[remote]`
         /// in .newgit/config.toml). Default `local`; for a fork, its
         /// upstream's
@@ -3036,7 +3032,6 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
         TrackerCommand::Create {
             name,
             audience,
-            merge_with_source,
             storage,
             role,
             git: false,
@@ -3078,7 +3073,6 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
                 audience.as_deref(),
                 storage,
                 role.as_deref(),
-                merge_with_source,
             )?;
             let upstream = tracker_path(&outcome.upstream);
             println!(
@@ -3132,7 +3126,6 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
         TrackerCommand::Create {
             name,
             audience,
-            merge_with_source,
             storage,
             role,
             git: false,
@@ -3146,7 +3139,6 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
                 &name,
                 &audience,
                 storage,
-                merge_with_source,
                 role.as_deref(),
             ) {
                 Ok(outcome) => outcome,

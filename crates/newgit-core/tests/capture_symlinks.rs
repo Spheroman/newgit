@@ -95,7 +95,7 @@ fn setup(temp: &Utf8Path, paths: &[&str]) -> (BranchManager, Utf8PathBuf, Utf8Pa
 
     let manager = BranchManager::open(store).expect("manager");
     manager
-        .create_tracker("env", "project-devs", Storage::Local, false)
+        .create_tracker("env", "project-devs", Storage::Local)
         .expect("create tracker");
     let paths: Vec<Utf8PathBuf> = paths.iter().map(Utf8PathBuf::from).collect();
     manager.track_paths("env", &paths).expect("track");

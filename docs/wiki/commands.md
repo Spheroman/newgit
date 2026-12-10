@@ -117,7 +117,7 @@ tracker, it takes a path, read from where it runs: `t3code/repos` at the top
 of the project, `repos` inside `apps/t3code`, `..` to go up:
 
 - `newgit tracker create <name> [--audience <a>] [--storage <s>]
-  [--role <r>] [--merge-with-source]`
+  [--role <r>]`
 - `newgit tracker create <name> --from <tracker> [--role <r>] [--audience
   <a>]` — a fork of a tracker outside Git: its history starts at that
   tracker's `main` (nothing is copied), it claims the same paths and fills the

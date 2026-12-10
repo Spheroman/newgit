@@ -66,7 +66,7 @@ fn tempdir() -> (tempfile::TempDir, Utf8PathBuf) {
 fn with_env_tracker(store: MetadataStore) -> BranchManager {
     let manager = BranchManager::open(store).expect("manager");
     manager
-        .create_tracker("env", "user:jack", Storage::Local, false)
+        .create_tracker("env", "user:jack", Storage::Local)
         .expect("create tracker");
     manager
         .track_paths("env", &[Utf8PathBuf::from(".env.local")])
@@ -245,7 +245,7 @@ fn restore_reproduces_modes_and_absence_and_only_currently_owned_paths() {
     let (_guard, temp) = tempdir();
     let manager = BranchManager::open(setup(&temp, "store")).expect("manager");
     manager
-        .create_tracker("tools", "project-devs", Storage::Local, false)
+        .create_tracker("tools", "project-devs", Storage::Local)
         .expect("create");
     manager
         .track_paths(
@@ -346,7 +346,7 @@ command = "cp {{state_ref}} restored.sql"
     .expect("write resource");
     let manager = BranchManager::open(store).expect("manager");
     manager
-        .create_tracker("db-snapshots", "project-devs", Storage::Local, false)
+        .create_tracker("db-snapshots", "project-devs", Storage::Local)
         .expect("create tracker");
     let manager = BranchManager::open(manager.store().clone()).expect("reopen");
     let workspace = manager
@@ -412,7 +412,7 @@ fn capturing_thousands_of_files_does_not_stall() {
     let (_guard, temp) = tempdir();
     let manager = BranchManager::open(setup(&temp, "store")).expect("manager");
     manager
-        .create_tracker("assets", "project-devs", Storage::Local, false)
+        .create_tracker("assets", "project-devs", Storage::Local)
         .expect("create");
     manager
         .track_paths("assets", &[Utf8PathBuf::from("assets")])
@@ -472,7 +472,7 @@ command = "cp {{state_ref}} restored.sql"
     .expect("resource");
     let manager = BranchManager::open(store).expect("manager");
     manager
-        .create_tracker("db-snapshots", "project-devs", Storage::Local, false)
+        .create_tracker("db-snapshots", "project-devs", Storage::Local)
         .expect("tracker");
     let manager = BranchManager::open(manager.store().clone()).expect("reopen");
     let workspace = manager

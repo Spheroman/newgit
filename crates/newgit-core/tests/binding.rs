@@ -65,7 +65,7 @@ fn setup(temp: &Utf8Path) -> BranchManager {
         .expect("carve");
     let manager = BranchManager::open(store.clone()).expect("reopen");
     manager
-        .create_tracker("env", "user", Storage::Local, false)
+        .create_tracker("env", "user", Storage::Local)
         .expect("env");
     manager
         .track_paths("env", &[Utf8PathBuf::from(".env.local")])
