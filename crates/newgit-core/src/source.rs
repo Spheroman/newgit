@@ -300,7 +300,10 @@ impl GitSource {
                  cross"
             )));
         }
-        let lock_path = Utf8PathBuf::from(format!("{template}.lock"));
+        let lock_path = crate::materializer::template_lock(self.root(), template);
+        if let Some(parent) = lock_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| NewgitError::io(parent, source))?;
+        }
         let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)

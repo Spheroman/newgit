@@ -10194,10 +10194,20 @@ impl BranchManager {
         for orphan in orphans {
             if !dry_run {
                 // A template a spawn is cloning from holds its lock, and
-                // stays until the next cleanup. The lock file itself stays:
-                // unlinked, a spawn waiting on it would lock a file no
-                // later spawn opens.
-                let lock = std::fs::File::open(format!("{orphan}.lock")).ok();
+                // stays until the next cleanup.
+                let template = orphan.file_name().is_some_and(|name| {
+                    name == SOURCE_TEMPLATE_DIR
+                        || name.starts_with(crate::materializer::SPARSE_TEMPLATE_PREFIX)
+                });
+                let lock = template
+                    .then(|| {
+                        std::fs::File::open(crate::materializer::template_lock(
+                            &self.store.paths().project_root,
+                            &orphan,
+                        ))
+                        .ok()
+                    })
+                    .flatten();
                 if lock.as_ref().is_some_and(|lock| lock.try_lock().is_err()) {
                     continue;
                 }

@@ -122,6 +122,74 @@ pub fn in_store(store: &Utf8Path) -> Vec<Utf8PathBuf> {
     out
 }
 
+/// The caches among the directories in `root`'s top two levels (`target`,
+/// `web/.next`), by path in `root`: their names listed and each checked for
+/// a tag, which costs a directory read per top-level directory and no Git.
+/// Nothing under `skip` (trees resources build) or `.git` is looked at.
+fn near_top(root: &Utf8Path, skip: &[Utf8PathBuf]) -> Vec<Utf8PathBuf> {
+    let dirs = |relative: &Utf8Path| -> Vec<Utf8PathBuf> {
+        std::fs::read_dir(root.join(relative))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|child| child.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|child| child.file_name().to_str().map(|name| relative.join(name)))
+            .filter(|path| path != ".git" && !skip.iter().any(|tree| path.starts_with(tree)))
+            .collect()
+    };
+    let mut out = Vec::new();
+    for top in dirs(Utf8Path::new("")) {
+        if is_cache(&root.join(&top)) {
+            out.push(top);
+            continue;
+        }
+        out.extend(
+            dirs(&top)
+                .into_iter()
+                .filter(|path| is_cache(&root.join(path))),
+        );
+    }
+    out
+}
+
+/// Which of `paths` `workspace`'s Git ignores, asked once: a cache is seeded
+/// only where it is ignored, never where `git add -A` would take it.
+fn ignored_in(
+    workspace: &Utf8Path,
+    paths: std::collections::BTreeSet<&Utf8Path>,
+) -> std::collections::BTreeSet<Utf8PathBuf> {
+    use std::io::Write as _;
+    if paths.is_empty() {
+        return Default::default();
+    }
+    let child = std::process::Command::new("git")
+        .args(["-C", workspace.as_str(), "check-ignore", "-z", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else {
+        return Default::default();
+    };
+    // A path is asked as its tag file, so a rule like `target/` (a
+    // directory) matches before the directory exists.
+    let input: Vec<u8> = paths
+        .iter()
+        .flat_map(|path| format!("{}\0", path.join(TAG)).into_bytes())
+        .collect();
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(&input);
+    }
+    let Ok(output) = child.wait_with_output() else {
+        return Default::default();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .split('\0')
+        .filter_map(|line| line.strip_suffix(&format!("/{TAG}")))
+        .map(Utf8PathBuf::from)
+        .collect()
+}
+
 /// When `dir` last changed, as near as two levels of directory times tell
 /// without walking it: a build adds files somewhere in `target/debug/*`.
 fn last_modified(dir: &Utf8Path) -> SystemTime {
@@ -231,9 +299,7 @@ pub fn seed(
         .par_iter()
         .filter(|sibling| *sibling != workspace)
         .flat_map(|sibling| {
-            crate::evict::ignored_entries(sibling)
-                .map(|entries| find(sibling, &entries))
-                .unwrap_or_default()
+            near_top(sibling, skip)
                 .into_iter()
                 .map(|path| (sibling.join(&path), path))
                 .collect::<Vec<_>>()
@@ -244,10 +310,17 @@ pub fn seed(
                 .map(|path| (store.join(&path), path)),
         )
         .collect();
+    let ignored = ignored_in(
+        workspace,
+        found.iter().map(|(_, path)| path.as_path()).collect(),
+    );
     let mut newest: std::collections::BTreeMap<Utf8PathBuf, (Utf8PathBuf, SystemTime)> =
         std::collections::BTreeMap::new();
     for (source, path) in found {
-        if !seedable(&source) || skip.iter().any(|tree| path.starts_with(tree)) {
+        if !ignored.contains(&path)
+            || !seedable(&source)
+            || skip.iter().any(|tree| path.starts_with(tree))
+        {
             continue;
         }
         let modified = last_modified(&source);
@@ -259,15 +332,6 @@ pub fn seed(
     for (path, (from, _)) in newest {
         let target = workspace.join(&path);
         if std::fs::symlink_metadata(&target).is_ok() {
-            continue;
-        }
-        let tag = path.join(TAG);
-        let ignored = std::process::Command::new("git")
-            .args(["-C", workspace.as_str(), "check-ignore", "-q", "--"])
-            .arg(tag.as_str())
-            .status()
-            .is_ok_and(|status| status.success());
-        if !ignored {
             continue;
         }
         let staging = workspace.parent().unwrap_or(workspace).join(format!(

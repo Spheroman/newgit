@@ -1,14 +1,14 @@
 //! `remove` of a project's last instance, then `cleanup --purge-archived`,
-//! leaves nothing under the workspace root but the source template's lock
-//! file, which is never unlinked: not the template, not a cache clone a
-//! seeding left, and not the project's cache store.
+//! leaves nothing under the workspace root: not the source template (its
+//! lock is in `.newgit/local/`), not a cache clone a seeding left, and not
+//! the project's cache store.
 
 mod evict_support;
 
 use evict_support::*;
 
 #[test]
-fn cleanup_after_the_last_remove_leaves_only_the_template_lock() {
+fn cleanup_after_the_last_remove_leaves_nothing() {
     let (_guard, temp) = tempdir("cleanup-nothing");
     let store = setup(&temp);
     let repo = store.paths().project_root.clone();
@@ -24,7 +24,6 @@ fn cleanup_after_the_last_remove_leaves_only_the_template_lock() {
             entries
                 .flatten()
                 .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .filter(|name| !name.ends_with(".lock"))
                 .collect()
         })
         .unwrap_or_default();
