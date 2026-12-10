@@ -35,8 +35,6 @@ pub enum SourceSubstrate {
 pub struct WorkspaceSection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<Utf8PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub materializer: Option<String>,
 }
 
 /// The newgit remote this project syncs to: a newgit Worker, which keeps
@@ -189,7 +187,6 @@ mod tests {
         let mut config = ProjectConfig::new("api", SourceSubstrate::Git);
         config.workspace = Some(super::WorkspaceSection {
             root: Some("/data/ws".into()),
-            materializer: None,
         });
         assert_eq!(
             config.workspace_root(Utf8Path::new("/home/u/api")),

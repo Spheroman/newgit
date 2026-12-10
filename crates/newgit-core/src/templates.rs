@@ -924,7 +924,7 @@ state_ref = "{{exports.RESOURCE_ID}}"
 [restore]
 # The handle is recorded, not re-created: an undo does not rewind another
 # system. Change to `mode = "command"` if yours can be rewound.
-mode = "external"
+mode = "none"
 
 [cleanup]
 command = "EDIT_ME_CLI preview delete {{state_ref}}"

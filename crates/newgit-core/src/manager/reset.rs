@@ -100,7 +100,6 @@ impl BranchManager {
     /// with every instance still holding them, and written down so this
     /// machine refuses to bring them back. `dry_run` moves nothing.
     pub fn reset_to_remote(&self, name: &str, dry_run: bool) -> Result<ResetOutcome> {
-        self.require_migrated()?;
         let target = self.export_target(name)?;
         let Some(tracker) = target.root.clone() else {
             return Err(NewgitError::Unsupported(format!(

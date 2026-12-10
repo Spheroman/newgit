@@ -135,7 +135,6 @@ impl Project {
         let mut config = store.load_config().expect("config");
         config.workspace = Some(WorkspaceSection {
             root: Some(dir.join("workspaces")),
-            materializer: None,
         });
         store.write_config(&config).expect("write config");
         project

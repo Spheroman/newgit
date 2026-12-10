@@ -58,7 +58,6 @@ fn project(temp: &Utf8Path, seed: bool) -> BranchManager {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
 
@@ -222,7 +221,6 @@ fn using_a_tracker_keeps_what_was_already_at_its_paths() {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
     std::fs::write(

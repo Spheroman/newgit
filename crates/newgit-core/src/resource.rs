@@ -236,7 +236,6 @@ pub enum RestoreMode {
     None,
     Command,
     Recompute,
-    External,
 }
 
 impl RestoreSpec {
@@ -500,7 +499,7 @@ impl ResourceDefinition {
     /// Whether `[restore]` reads back what `[checkpoint]` records: a
     /// `command` restore, after a `command` checkpoint's dump or ref or an
     /// `external` handle. A `recompute` rebuilds from the restored inputs
-    /// and ignores the ref, `none` and `external` restores run nothing, and
+    /// and ignores the ref, a `none` restore runs nothing, and
     /// a `none` or `hash` checkpoint records nothing a command is handed.
     pub fn restore_reads_checkpoint(&self) -> bool {
         matches!(
@@ -878,8 +877,8 @@ impl ResourceDefinition {
     /// rather than during the undo someone is relying on.
     ///
     /// The rest are left alone. A `command` checkpoint with a `recompute`
-    /// restore ignores the ref it recorded, and a `hash` checkpoint with an
-    /// `external` restore rewinds nothing, but both are inert rather than
+    /// restore ignores the ref it recorded, and a `hash` checkpoint with a
+    /// `none` restore rewinds nothing, but both are inert rather than
     /// wrong: the record still reads back in `newgit checkpoints`.
     fn check_checkpoint_restore_pairing(&self) -> Result<()> {
         if matches!(self.checkpoint_mode(), CheckpointMode::External)
@@ -893,7 +892,7 @@ impl ResourceDefinition {
                  restore mode `recompute` does not restore it — it re-runs an action locally, \
                  which for an external resource mints a *second* instance and orphans the one \
                  the handle names. Pair `external` with `command`, which receives the handle as \
-                 `{{state_ref}}`, or with `external`, which leaves the other system alone."
+                 `{{state_ref}}`, or with `none`, which leaves the other system alone."
                     .to_owned(),
             ));
         }
@@ -2104,7 +2103,6 @@ command = "true"
 
         ok("mode = \"hash\"", "mode = \"recompute\"");
         ok("mode = \"hash\"", "mode = \"none\"");
-        ok("mode = \"hash\"", "mode = \"external\"");
         ok(
             "mode = \"command\"\ncommand = \"pg_dump\"",
             "mode = \"command\"\ncommand = \"psql < {{state_ref}}\"",

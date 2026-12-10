@@ -41,8 +41,8 @@ use crate::store::MetadataStore;
 use crate::supervisor::{ProcessState, StopOutcome, Supervisor, run_captured, run_foreground};
 use crate::templates::{instantiate, resource_template};
 use crate::tracker::{
-    Storage, TrackerDefinition, collect_files, collect_owned_files, content_rev, normalize_path,
-    symlinked_parent, tracker_path,
+    DEFINITIONS_DIR, Storage, TrackerDefinition, collect_files, collect_owned_files, content_rev,
+    normalize_path, symlinked_parent, tracker_path,
 };
 use crate::tracker_repo::{
     Branch, CaptureAt, TrackerRepo, clear_owned_paths, copy_file, parse_tracker_state_ref,
@@ -121,8 +121,8 @@ pub struct BranchManager {
     /// dies with the last guard.
     locks: Mutex<BTreeMap<String, Weak<InstanceLock>>>,
     /// Where members' public keys come from, to encrypt trackers outside
-    /// Git to their audience (#338): GitHub, unless replaced.
-    keys: Arc<dyn crate::crypt::KeySource>,
+    /// Git to their audience (#338): GitHub, or `$NEWGIT_KEYS_URL`'s base.
+    keys: crate::crypt::PublishedKeys,
     /// Each audience's recipients as read from the remote and GitHub in
     /// this process, so a command reads them once.
     audiences: Mutex<BTreeMap<String, encryption::Audience>>,
@@ -1571,7 +1571,7 @@ impl VerifyOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyResource {
     pub name: String,
-    /// False for `[restore] mode = "none"` or `"external"` — nothing ran
+    /// False for `[restore] mode = "none"` — nothing ran
     /// that could prove or disprove anything, so agreement here is trivial.
     pub exercised: bool,
     /// `before` went ahead without this resource, which was not up: there
@@ -1713,7 +1713,7 @@ pub struct UndoTrackerOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UndoResourceOutcome {
     /// What the restore did, for display: `none`, `recompute(prepare)`,
-    /// `command`, `external (no-op)`, `not restored` for one whose checkpoint
+    /// `command`, `not restored` for one whose checkpoint
     /// holds no state for it; `+ restarted` when a process came back.
     pub action: String,
     pub name: String,
@@ -1844,10 +1844,6 @@ pub struct RemoveResourceOutcome {
     pub unbound_instances: Vec<String>,
 }
 
-#[path = "migrate.rs"]
-mod migrate;
-pub use migrate::MigrateOutcome;
-
 impl BranchManager {
     /// Open the project. A fork whose definition needs fixing
     /// ([`crate::tracker::fork_problems`]) refuses, saying what to type;
@@ -1881,17 +1877,18 @@ impl BranchManager {
         let config = store.load_config()?;
         let source = GitSource::open(&store.paths().project_root, config.project.source)?;
         let mut trackers = store.load_tracker_definitions()?;
-        // A project initialized before `root` or `access` existed has no
-        // file for them; it still has both — everything its other trackers
-        // do not claim, and its definitions.
-        if !trackers.iter().any(TrackerDefinition::owns_everything) {
-            trackers.push(TrackerDefinition::root());
-        }
-        if !trackers
-            .iter()
-            .any(|definition| definition.name == crate::tracker::ACCESS_TRACKER)
-        {
-            trackers.push(TrackerDefinition::access());
+        // `newgit init` writes both, and writes whichever is missing again.
+        let root = trackers.iter().position(TrackerDefinition::owns_everything);
+        let access = crate::tracker::ACCESS_TRACKER;
+        let missing = match root {
+            None => Some("root"),
+            Some(_) if !trackers.iter().any(|definition| definition.name == access) => Some(access),
+            Some(_) => None,
+        };
+        if let Some(missing) = missing {
+            return Err(NewgitError::Unsupported(format!(
+                "`{DEFINITIONS_DIR}/{missing}.toml` is missing: `newgit init` writes it again"
+            )));
         }
         crate::tracker::resolve_ownership(&mut trackers)?;
         let fork_problems = check_fork_records(&store, &trackers);
@@ -1899,7 +1896,7 @@ impl BranchManager {
             trackers
                 .iter()
                 .position(TrackerDefinition::owns_everything)
-                .expect("root was just ensured"),
+                .expect("checked above"),
         );
         // Trackers in Git are composed into workspaces; the rest are captured
         // from files.
@@ -1941,7 +1938,7 @@ impl BranchManager {
             root,
             carved,
             locks: Mutex::new(BTreeMap::new()),
-            keys: Arc::new(crate::crypt::PublishedKeys::from_env()),
+            keys: crate::crypt::PublishedKeys::from_env(),
             audiences: Mutex::new(BTreeMap::new()),
             reseal_failures: Mutex::new(BTreeMap::new()),
             unsent: Mutex::new(BTreeMap::new()),
@@ -1955,12 +1952,6 @@ impl BranchManager {
         // bindings named their remote is brought to it, once.
         manager.update_bindings();
         Ok(manager)
-    }
-
-    /// Read members' public keys from `keys` instead of GitHub.
-    pub fn with_key_source(mut self, keys: Arc<dyn crate::crypt::KeySource>) -> Self {
-        self.keys = keys;
-        self
     }
 
     /// What this machine recorded each fork started at, for split: a commit
@@ -2075,13 +2066,6 @@ impl BranchManager {
         &self.graph.data_edges
     }
 
-    /// Use `link` as the project's remote instead of the one `[remote]`
-    /// names — how tests stand in a fake.
-    pub fn with_remote(mut self, link: RemoteLink) -> Self {
-        self.remote = Some(link);
-        self
-    }
-
     pub fn remote_link(&self) -> Option<&RemoteLink> {
         self.remote.as_ref()
     }
@@ -2143,7 +2127,6 @@ impl BranchManager {
         paths: &[Utf8PathBuf],
     ) -> Result<CreateCodeTrackerOutcome> {
         validate_name(name)?;
-        self.require_migrated()?;
         // `t3code/repos` or just `repos`: where it goes is `--path`.
         let (asked_parent, name) = match name.rsplit_once('/') {
             Some((parent, leaf)) => (Some(parent), leaf),
@@ -2437,7 +2420,6 @@ impl BranchManager {
             return Err(NewgitError::InvalidName(name.to_owned()));
         }
         self.refuse_root(name, "it always exists")?;
-        self.require_migrated()?;
         let mut definition = TrackerDefinition::in_git(name, audience.to_owned(), mount)?;
         definition.link = home.map(str::to_owned);
         let mount = definition.mount.clone();
@@ -2764,32 +2746,6 @@ impl BranchManager {
             .filter(|branch| !branch.is_empty())
     }
 
-    /// Refuse to compose or split a project still laid out the way it was
-    /// before roots and mounts: `project` holding `.newgit/`, `access`
-    /// unmounted, histories carved by date. `newgit tracker migrate` moves it
-    /// over.
-    fn require_migrated(&self) -> Result<()> {
-        if self.legacy_layout() {
-            return Err(NewgitError::Unsupported(
-                "this project's trackers are laid out the way they were before mounts (a \
-                 `project` tracker, `access` unmounted): `newgit tracker migrate` moves it over \
-                 (`--dry-run` says what it would do)"
-                    .to_owned(),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Whether the definitions are the old layout.
-    pub fn legacy_layout(&self) -> bool {
-        self.carved
-            .iter()
-            .any(|definition| definition.name == crate::tracker::PROJECT_TRACKER)
-            || self.carved.iter().any(|definition| {
-                definition.name == crate::tracker::ACCESS_TRACKER && !definition.mounted()
-            })
-    }
-
     /// Bring the branches of every tracker in Git from the store into the project
     /// repo (`refs/newgit/trackers/<tracker>/…`), where composing and
     /// splitting run — one ref move when the project repo holds their
@@ -2977,7 +2933,6 @@ impl BranchManager {
     /// Get the project repo ready to compose or split: the branches of the
     /// trackers in Git are in the project repo.
     fn prepare_projection(&self) -> Result<()> {
-        self.require_migrated()?;
         self.fetch_carved_trackers()
     }
 
@@ -4279,7 +4234,6 @@ impl BranchManager {
         autostart: bool,
     ) -> Result<SpawnOutcome> {
         self.require_resolvable_graph()?;
-        self.require_migrated()?;
         if choice.private && self.remote.is_none() {
             return Err(NewgitError::Unsupported(
                 "a private instance is private on the project's newgit remote, and this project \
@@ -11014,7 +10968,6 @@ impl BranchManager {
     /// refused before anything moves, and nothing is published: `newgit
     /// merge main` does that.
     pub fn pull_remote(&self, name: &str) -> Result<PullRemoteOutcome> {
-        self.require_migrated()?;
         let target = self.export_target(name)?;
         self.prepare_projection()?;
         self.sync_project_root()?;
@@ -13563,7 +13516,6 @@ impl BranchManager {
     /// way.
     pub fn merge(&self, instance: &str, into: &str) -> Result<MergeOutcome> {
         self.require_resolvable_graph()?;
-        self.require_migrated()?;
         // The instance's lock, held to the end; the project root has none.
         let mut _lock = None;
         let mut dropped = BTreeSet::new();
@@ -16306,7 +16258,6 @@ impl BranchManager {
         };
         match spec.mode {
             RestoreMode::None => Ok(("none".to_owned(), true, false)),
-            RestoreMode::External => Ok(("external (no-op)".to_owned(), true, false)),
             RestoreMode::Recompute => {
                 let action_name = spec.recompute_action();
                 let action = definition.actions.get(action_name).ok_or_else(|| {

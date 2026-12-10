@@ -538,7 +538,7 @@ split, checkpoint, push, and an ordinary merge fetch no history.
 | A child's `main` moved past the pin, and the merge has to join them | Asks both ways round; neither → `need_history`, then `git merge-tree` |
 | A split where a view merge joins two lines of a child, with a tree equal to one of them | Asks whether that one descends from the other; "no" → `need_history` |
 | `newgit pull <tracker>`, `newgit pull` | Fast-forward: no history, `follow` lands on the pin and is counted. Otherwise `need_history`, so a pin is never moved backwards. A rooted target's tip the pin or `follow` already has needs none either; anything else is `need_history` first, as `--remote` is |
-| `newgit pull --remote` from a rooted target, a rooted export, `newgit log <tracker>`, `tracker migrate` | `need_history` first: each walks the history itself |
+| `newgit pull --remote` from a rooted target, a rooted export, `newgit log <tracker>` | `need_history` first: each walks the history itself |
 | `spawn --from-checkpoint` | A plain fetch from the author's fork stops at the pin, so the checkpoint's commits are whole enough to push on; other pins come from the tracker's repo; no history unless root's walk reaches a snapshot |
 | A tracker's commits judged before a push | Stops at the pin, which is what the remote already holds |
 | Which tracker an instance touched, for where its branch is exported | Asks both ways round; neither → `need_history`. A false "touched" would send the branch to the wrong repo |
@@ -610,12 +610,11 @@ trackers **(decided)**:
    id intact. A composer without it rebuilds it and puts the recorded
    headers back (#291's mechanism).
 
-**Commits from before mounts.** A root commit whose definitions put
-`.newgit/` in a `project` tracker, or leave `access` unmounted, or mount no
-tracker in Git at all, pins nothing and is its own view commit. A commit
+**Commits from before mounts.** A root commit whose definitions mount no
+tracker in Git at all pins nothing and is its own view commit. A commit
 whose definitions mount a tracker in Git it does not pin is a view commit
 that only a split can make a root commit of. This is what lets `newgit init`
-adopt a repository's history as root's, and what the migration rests on.
+adopt a repository's history as root's.
 
 ### Split
 
@@ -1691,51 +1690,6 @@ adopted, and every view id is unchanged by construction.
 
 ---
 
-## Migration
-
-Before roots, a project's trackers in Git were `root`, `project` (owning
-`.newgit/`), and `access` (owning `.newgit/trackers/`, unmounted), and any
-others were carved out of root's history by path and composed back by date.
-`newgit tracker migrate` moves such a project onto pins. Since carving is a
-commit, no view history is rewritten **(decided)**:
-
-1. `project`, `access`, and every other tracker in Git fold back into root.
-   Root's history becomes the view's history, commit for commit: a commit
-   from before mounts pins nothing, so it composes to itself, and every view
-   id is unchanged by construction.
-2. One commit at the tip of `main` mounts them again: `access` at
-   `.newgit/trackers` with `follow = "main"`, each other tracker in Git at
-   the path it owned, and `project` is gone. Splitting it gives root its
-   first pins.
-3. **Gate:** every branch and checkpoint is recomposed in a fresh repository
-   holding only the new tracker commits (the remote's situation), and
-   nothing moves unless each comes out with the id it has here, signatures
-   included. Everything from before the carve pins nothing and is its own
-   root commit, so it reproduces by construction, GitHub's signatures with
-   it; what proves the engine is what is rebuilt from a split. So the gate
-   also splits a test commit on top of the carve, changing a file of root's
-   and one of `access`'s and made the way you make commits (signed, if you
-   sign), and recomposes it there. Its message says how many views it
-   rebuilt and how many it reused.
-
-Nothing old is deleted: the store's old tracker refs move under
-`refs/newgit-premigration/`, and the project repo's old notes with them. On
-the remote it moves every branch: `main` to the carve's index, each other
-branch to the root commit its old list was (a branch whose old list names no
-view this machine split is refused, by name, before anything is pushed),
-pushing each tracker repository on what it holds now. Jack is the only user,
-so no compatibility path is kept; `--dry-run` says what would move.
-
-It resumes. The carve and its split are made once and kept under
-`refs/newgit-migrating/` until the end, so a run stopped part way (the
-remote failing as the merge finishes, a checkpoint write dropping, the local
-ref transaction failing after the remote moved) is finished by running it
-again, with the same commits: a list already at its new index is left alone,
-a ref already at its target is not pushed, a checkpoint already naming root
-commits is not rewritten, and the local steps after the store moves repeat
-safely. A checkpoint this login may not rewrite (someone else's instance) is
-named and skipped.
-
 ## The t3code milestone on this design
 
 - **#139 (compose an imported tracker):** replaced by this design. #151 is
@@ -1805,8 +1759,8 @@ headers were recorded — is replaced by the steps below and deleted.
    `follow`, and `!` claims, carving as a commit, the same tracker mounted
    twice, `project` folded into root for `newgit init`, and the migration's
    gate as the test everything else waited on.
-3. **Migration.** *Done:* `newgit tracker migrate`, run locally, then on
-   newgit.dev.
+3. **Migration.** *Done:* run locally, then on newgit.dev, and then
+   deleted along with everything that still read the old layout.
 4. **Delete the old engine.** *Done:* date interleave, group scheduler,
    `Newgit-Split-Parent`, carving with history, `tracker repair`,
    workspace-path storage, `project`.
@@ -1947,9 +1901,8 @@ this is the list.
   twice, only the first copy is listed. The second copy's commits are in the
   store locally but on no branch list yet.
 - **Commits from before mounts are their own root commits.** A view commit
-  with a legacy layout (`project` holding `.newgit/`, `access` unmounted, or
-  no mounted tracker in Git defined) pins nothing and is its own root
-  commit. A commit whose definitions mount a tracker in Git it does not pin
+  in root's history with no mounted tracker in Git defined pins nothing and
+  is its own root commit. A commit whose definitions mount a tracker in Git it does not pin
   is a view commit that only a split can make a root commit of. `newgit
   init` therefore adopts root's history up to the first commit that mounts a
   tracker in Git.

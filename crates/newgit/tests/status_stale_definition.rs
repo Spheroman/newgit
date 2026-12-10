@@ -60,7 +60,6 @@ impl Project {
         let mut config = store.load_config().expect("config");
         config.workspace = Some(WorkspaceSection {
             root: Some(temp.join("workspaces")),
-            materializer: None,
         });
         store.write_config(&config).expect("write config");
         Self { temp, repo, store }

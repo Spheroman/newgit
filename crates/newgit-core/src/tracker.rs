@@ -142,11 +142,6 @@ pub fn tracker_path(id: &str) -> String {
     id.replace(ID_SEPARATOR, "/")
 }
 
-/// The tracker that carried `.newgit/` before it folded into the root
-/// tracker (docs/design/trackers.md, *Migration*). Only `newgit tracker
-/// migrate` still knows it.
-pub const PROJECT_TRACKER: &str = "project";
-
 /// The tracker carrying `.newgit/trackers/`: which tracker owns which paths
 /// and who may read each. Its own tracker, mounted at `.newgit/trackers`, so
 /// that only the project's owner changes it, while anyone who merges may
@@ -486,10 +481,9 @@ impl TrackerDefinition {
         // `.newgit` holds the project's own definitions: the root tracker
         // carries them, and `access` the tracker definitions among them.
         // Anyone else claiming part of it would split the definitions across
-        // trackers. (`project` is only ever read, by the migration.)
-        let is_project = (self.name == PROJECT_TRACKER
-            && self.paths == [Utf8PathBuf::from(".newgit")])
-            || (self.name == ACCESS_TRACKER && self.paths == [Utf8PathBuf::from(DEFINITIONS_DIR)]);
+        // trackers.
+        let is_access =
+            self.name == ACCESS_TRACKER && self.paths == [Utf8PathBuf::from(DEFINITIONS_DIR)];
         if self.follow.is_empty() || self.follow.starts_with('-') || self.follow.contains("..") {
             return Err(self.invalid(format!("follow `{}` is not a ref name", self.follow)));
         }
@@ -506,7 +500,7 @@ impl TrackerDefinition {
                     mount.as_str() != "." && !(self.git && mount.as_str() == DEFINITIONS_DIR)
                 }))
         {
-            if path.as_str() == "." || is_project {
+            if path.as_str() == "." || is_access {
                 continue;
             }
             if let Some(problem) = not_relative(path) {

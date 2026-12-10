@@ -959,11 +959,6 @@ pub fn plan_config(old: &[(String, Vec<String>)], new: &[(String, Vec<String>)])
     plan
 }
 
-/// `key → values` of a config listing (`git config -z --list`), in order.
-pub fn parse_config(listing: &str) -> Vec<(String, Vec<String>)> {
-    config_entries(listing)
-}
-
 /// The workspace's own config (`.git/config`), listed.
 pub fn workspace_config(workspace: &Utf8Path) -> Result<Vec<(String, Vec<String>)>> {
     Ok(config_entries(&git(

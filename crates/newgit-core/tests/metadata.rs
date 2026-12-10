@@ -1,7 +1,6 @@
 use std::process::Command;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use newgit_core::branch::InstanceStatus;
 use newgit_core::cleanup::ArchivedCheckpoints;
 use newgit_core::config::WorkspaceSection;
 use newgit_core::manager::{BranchManager, SourceBranchPolicy};
@@ -40,7 +39,6 @@ fn setup(temp: &Utf8Path) -> MetadataStore {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
     store
@@ -85,7 +83,6 @@ fn spawn_creates_clone_record_and_marker() {
     let outcome = manager.spawn("feature-a", None).expect("spawn");
     assert!(outcome.created_source_branch);
     let branch = &outcome.branch;
-    assert_eq!(branch.status, InstanceStatus::Active);
     assert_eq!(branch.workspace_path, temp.join("workspaces/feature-a"));
 
     // A full real clone: .git is a directory, the branch is checked out.

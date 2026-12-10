@@ -56,7 +56,6 @@ fn setup(temp: &Utf8Path, config_path: &str, config: &str) -> MetadataStore {
     let mut cfg = store.load_config().expect("config");
     cfg.workspace = Some(newgit_core::config::WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&cfg).expect("write config");
     store

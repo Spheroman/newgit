@@ -89,7 +89,6 @@ fn setup(temp: &Utf8Path) -> (MetadataStore, Utf8PathBuf) {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
     (store, repo)
@@ -274,7 +273,6 @@ fn history_that_once_committed_a_file_now_outside_git_composes_unchanged() {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
 
