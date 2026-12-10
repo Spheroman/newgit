@@ -3277,8 +3277,8 @@ impl BranchManager {
         let all = self.all_definitions();
         let held = self.held_sealed_paths()?;
         let found = crate::compose::scan_outgoing(repo, rev_list, env, &all, &held, None)?;
-        if let Some((commit, path)) = found.held_sealed {
-            return Err(self.held_sealed_refusal(&commit, &path));
+        if let Some((commit, path, key)) = found.held_sealed {
+            return Err(self.held_sealed_refusal(&commit, &path, &key));
         }
         match found.outside_git {
             None => Ok(()),
@@ -3296,17 +3296,19 @@ impl BranchManager {
     /// a path this machine has held encrypted content at, whatever tracker
     /// claims it now (a definition turned `git = true`, or a tracker in Git
     /// claiming the path, #338): the same confirmation a capture in
-    /// plaintext waits for, `newgit tracker allow-plaintext <path>`.
-    fn held_sealed_refusal(&self, commit: &str, path: &str) -> NewgitError {
+    /// plaintext waits for, `newgit tracker allow-plaintext <key>`, `key`
+    /// being what it is held as ([`crate::tracker_repo::HeldSealed::held_as`]).
+    fn held_sealed_refusal(&self, commit: &str, path: &str, key: &str) -> NewgitError {
         let owner = crate::tracker::owner_of(&self.all_definitions(), Utf8Path::new(path))
             .map_or_else(|| "root".to_owned(), |owner| owner.name.clone());
         let quoted = encryption::shell_quote(path);
+        let release = encryption::shell_quote(key);
         NewgitError::PlaintextRefused(format!(
             "commit {} changes `{path}`, which held content encrypted to its audience on this \
              machine (captured encrypted here, or decrypted into a workspace here). It belongs \
              to `{owner}` now, a tracker in Git, so it would be pushed as it is. Definitions \
              arrive through `access`, `newgit merge main`, and `pull`, so it is not pushed until \
-             you release the path on this machine: `newgit tracker allow-plaintext {quoted}`. \
+             you release the path on this machine: `newgit tracker allow-plaintext {release}`. \
              Or take it out of that commit (`git rm --cached {quoted}` then `git commit \
              --amend`, or an interactive rebase if the commit is older) and try again. Who \
              changed the definitions: `git log -p -- .newgit/trackers/`",
@@ -3388,8 +3390,8 @@ impl BranchManager {
             let held = self.held_sealed_paths()?;
             let outgoing =
                 crate::compose::scan_outgoing(&root, &[commit], &[], &all, &held, Some(&mount))?;
-            if let Some((found, path)) = outgoing.held_sealed {
-                return Err(self.held_sealed_refusal(&found, &path));
+            if let Some((found, path, key)) = outgoing.held_sealed {
+                return Err(self.held_sealed_refusal(&found, &path, &key));
             }
             if let Some((found, path, owner)) = outgoing.outside_git {
                 return Err(NewgitError::SplitRefused(format!(

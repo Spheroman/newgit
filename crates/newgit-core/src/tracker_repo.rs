@@ -176,7 +176,7 @@ impl TrackerRepo {
     /// them all.
     pub fn held_key(&self, path: &str) -> String {
         if self.deposit_only {
-            format!("{DEPOSITS_HELD}/{}/{path}", self.tracker)
+            deposit_key(&self.tracker, path)
         } else {
             path.to_owned()
         }
@@ -297,9 +297,10 @@ impl TrackerRepo {
     }
 
     /// Every path the commits of `rev` a remote with everything behind
-    /// `known` lacks add or change, as held ([`Self::held_key`]): where a
-    /// send of a tracker stored in plaintext puts content. One `git log`,
-    /// no blob read.
+    /// `known` lacks add or change, as the lane names it: where a send of a
+    /// tracker stored in plaintext puts content. Judged against the held
+    /// paths either way ([`HeldSealed::held_as`]), since the tracker may not
+    /// be what it was when they were held. One `git log`, no blob read.
     pub fn unsent_paths(&self, rev: &str, known: &[String]) -> Result<Vec<String>> {
         let revs = self.unsent_revs(rev, known)?;
         let log = git_stdin(
@@ -323,7 +324,7 @@ impl TrackerRepo {
             .map(|path| path.trim_start_matches('\n'))
             .filter(|path| !path.is_empty() && *path != RECIPIENTS_PATH)
             .collect();
-        Ok(paths.into_iter().map(|path| self.held_key(path)).collect())
+        Ok(paths.into_iter().map(ToOwned::to_owned).collect())
     }
 
     /// What sending `rev` to a remote that already has every commit behind
@@ -1853,6 +1854,11 @@ pub fn fold_path(path: &str) -> String {
 /// Where a deposit-only tracker's files are held ([`TrackerRepo::held_key`]).
 pub const DEPOSITS_HELD: &str = ".newgit/deposits";
 
+/// What `path` of `tracker` is held as while the tracker is deposit-only.
+pub fn deposit_key(tracker: &str, path: &str) -> String {
+    format!("{DEPOSITS_HELD}/{tracker}/{path}")
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct HeldSealed {
     paths: std::collections::BTreeSet<String>,
@@ -1868,6 +1874,19 @@ impl HeldSealed {
     /// Whether `path`, however it is cased, is held.
     pub fn holds(&self, path: &str) -> bool {
         self.folded.contains(&fold_path(path))
+    }
+
+    /// What `path` of `tracker` is held as, if it is: the path itself, or
+    /// its key as a deposit-only tracker's file ([`deposit_key`]). Either
+    /// way, whatever the tracker is now: one deposit-only when it was held
+    /// may own workspace paths since, and the other way round, in a single
+    /// change to its definition. What `allow-plaintext` has to be given.
+    pub fn held_as(&self, tracker: Option<&str>, path: &str) -> Option<String> {
+        if self.holds(path) {
+            return Some(path.to_owned());
+        }
+        let key = deposit_key(tracker?, path);
+        self.holds(&key).then_some(key)
     }
 
     pub fn is_empty(&self) -> bool {

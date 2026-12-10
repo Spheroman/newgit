@@ -2877,15 +2877,15 @@ fn is_commit_id(text: &str) -> bool {
 /// record of passed walks ([`crate::scanned`]). Raise it with any change to
 /// the verdict: what a walk lists, how its output is read, or what a path
 /// is judged by. A record made under older rules then stands for nothing.
-pub const SCAN_RULES: u32 = 4;
+pub const SCAN_RULES: u32 = 5;
 
 /// What [`scan_outgoing`] found: the first commit, in `git log` order, to
 /// add or change a path held encrypted here, and the first to add or change
 /// a file a tracker outside Git owns.
 #[derive(Debug, Default)]
 pub struct Outgoing {
-    /// `(commit, path)`.
-    pub held_sealed: Option<(String, String)>,
+    /// `(commit, path, what it is held as)` ([`crate::tracker_repo::HeldSealed::held_as`]).
+    pub held_sealed: Option<(String, String, String)>,
     /// `(commit, path, owner)`, as [`find_outside_git_under`] reports it.
     pub outside_git: Option<(String, String, String)>,
 }
@@ -2950,8 +2950,14 @@ pub fn scan_outgoing(
                 Some(mount) if mount.as_str() != "." => format!("{mount}/{path}"),
                 _ => (*path).to_owned(),
             };
-            if found.held_sealed.is_none() && !held.is_empty() && held.holds(&path) {
-                found.held_sealed = Some((commit.id.to_owned(), path.clone()));
+            if found.held_sealed.is_none()
+                && !held.is_empty()
+                && let Some(key) = held.held_as(
+                    owner_of(all, Utf8Path::new(&path)).map(|owner| owner.name.as_str()),
+                    &path,
+                )
+            {
+                found.held_sealed = Some((commit.id.to_owned(), path.clone(), key));
             }
             if found.outside_git.is_none()
                 && let Some(owner) = owner_of(all, Utf8Path::new(&path)).filter(|owner| !owner.git)

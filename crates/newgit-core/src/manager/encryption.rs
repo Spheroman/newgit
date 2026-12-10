@@ -522,16 +522,16 @@ impl BranchManager {
             return Ok(());
         }
         let held = self.held_sealed_paths()?;
-        let mut found: Vec<&str> = paths
+        let mut found: Vec<String> = paths
             .iter()
-            .map(String::as_str)
-            .filter(|path| held.holds(path))
+            .filter_map(|path| held.held_as(Some(&definition.name), path))
             .collect();
         if found.is_empty() {
             return Ok(());
         }
         found.sort_unstable();
         found.dedup();
+        let found: Vec<&str> = found.iter().map(String::as_str).collect();
         Err(NewgitError::PlaintextRefused(refusal_text(
             &definition.name,
             definition,
