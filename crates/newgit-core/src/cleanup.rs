@@ -341,8 +341,7 @@ impl SnapshotRoots {
 /// A template (`templates`: those a live binding uses) has no marker, but
 /// its name says newgit made it, and one no binding uses is garbage too,
 /// the full one included: the next spawn makes it again. So is a build
-/// cache clone whose process died before it moved it into its workspace
-/// ([`crate::caches::seeding_pid`]).
+/// cache clone left beside a workspace that is gone.
 pub fn orphan_workspaces(
     workspace_root: &Utf8Path,
     branches: &[BranchInstance],
@@ -367,12 +366,14 @@ pub fn orphan_workspaces(
             }
             continue;
         }
-        if let Some(pid) = dir.file_name().and_then(crate::caches::seeding_pid) {
-            let alive = !matches!(
-                nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
-                Err(nix::errno::Errno::ESRCH)
-            );
-            if !alive {
+        // A cache clone a seeding cut short left beside a workspace that is
+        // gone; one beside a live workspace is that seeding's own, and the
+        // next one replaces it.
+        if let Some(owner) = dir
+            .file_name()
+            .and_then(|name| name.strip_prefix('.')?.strip_suffix(".seeding"))
+        {
+            if !claimed.contains(dir.with_file_name(owner).as_path()) {
                 orphans.push(dir);
             }
             continue;

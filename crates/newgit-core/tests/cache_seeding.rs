@@ -4,7 +4,7 @@
 use std::process::Command;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use newgit_core::caches;
+use newgit_core::caches::{self, CacheWhat};
 
 const TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n";
 
@@ -42,21 +42,7 @@ fn clones(root: &Utf8Path) -> bool {
 }
 
 #[test]
-fn a_rename_never_lands_on_what_is_there() {
-    let (_guard, root) = temp();
-    std::fs::create_dir(root.join("from")).expect("mkdir");
-    std::fs::write(root.join("from/f"), "seeded").expect("write");
-    // Even an empty directory, which a plain rename would replace.
-    std::fs::create_dir(root.join("to")).expect("mkdir");
-    let error = caches::rename_new(&root.join("from"), &root.join("to")).expect_err("refused");
-    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
-    assert!(root.join("from/f").exists());
-    caches::rename_new(&root.join("from"), &root.join("fresh")).expect("free path");
-    assert!(root.join("fresh/f").exists());
-}
-
-#[test]
-fn seeds_the_newest_and_leaves_what_is_there() {
+fn seeds_the_freshest_and_leaves_what_is_there() {
     let (_guard, root) = temp();
     if !clones(&root) {
         return;
@@ -64,31 +50,50 @@ fn seeds_the_newest_and_leaves_what_is_there() {
     let old = repo(&root, "old", "target/\n.next/\n");
     let new = repo(&root, "new", "target/\n.next/\n");
     let fresh = repo(&root, "fresh", "target/\n.next/\n");
+    let store = root.join("store");
     cache(&old.join("target"), "old");
     cache(&old.join(".next/cache"), "next");
     std::thread::sleep(std::time::Duration::from_millis(50));
     cache(&new.join("target"), "new");
 
-    let log = caches::seed(&fresh, &[old.clone(), new.clone(), fresh.clone()]);
+    let changes = caches::seed(&fresh, &[old, new.clone(), fresh.clone()], &store, &[]);
     assert_eq!(
         std::fs::read_to_string(fresh.join("target/out")).expect("seeded"),
-        "new",
-        "{log:?}"
+        "new"
     );
+    assert!(changes.iter().any(|change| change.path == "target"
+        && change.what
+            == CacheWhat::Seeded {
+                from: new.join("target")
+            }));
     // A cache one level inside an ignored directory, too.
     assert_eq!(
         std::fs::read_to_string(fresh.join(".next/cache/out")).expect("seeded"),
-        "next",
-        "{log:?}"
+        "next"
     );
 
-    // Seeding again changes nothing that is there.
     std::fs::write(fresh.join("target/out"), "built here").expect("write");
-    let again = caches::seed(&fresh, &[new]);
-    assert!(again.is_empty(), "{again:?}");
+    assert!(caches::seed(&fresh, &[new], &store, &[]).is_empty());
     assert_eq!(
         std::fs::read_to_string(fresh.join("target/out")).expect("kept"),
         "built here"
+    );
+}
+
+#[test]
+fn the_store_is_one_more_source() {
+    let (_guard, root) = temp();
+    if !clones(&root) {
+        return;
+    }
+    let fresh = repo(&root, "fresh", "target/\n");
+    let store = root.join("store");
+    cache(&store.join("target"), "stored");
+    let changes = caches::seed(&fresh, &[], &store, &[]);
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(
+        std::fs::read_to_string(fresh.join("target/out")).expect("seeded"),
+        "stored"
     );
 }
 
@@ -98,21 +103,28 @@ fn a_path_the_workspace_does_not_ignore_is_not_seeded() {
     let sibling = repo(&root, "sibling", "target/\n");
     let fresh = repo(&root, "fresh", "");
     cache(&sibling.join("target"), "x");
-    let log = caches::seed(&fresh, &[sibling]);
+    assert!(caches::seed(&fresh, &[sibling], &root.join("store"), &[]).is_empty());
     assert!(!fresh.join("target").exists());
-    assert!(
-        log.iter().any(|line| line.contains("not ignored")),
-        "{log:?}"
-    );
 }
 
 #[test]
-fn nothing_is_seeded_into_what_is_not_a_workspace() {
+fn a_venv_is_not_seeded() {
     let (_guard, root) = temp();
-    let sibling = repo(&root, "sibling", "target/\n");
-    cache(&sibling.join("target"), "x");
-    let stub = root.join("stub");
-    std::fs::create_dir_all(&stub).expect("mkdir");
-    assert!(caches::seed(&stub, &[sibling]).is_empty());
-    assert!(!stub.join("target").exists());
+    let sibling = repo(&root, "sibling", ".venv/\n");
+    let fresh = repo(&root, "fresh", ".venv/\n");
+    cache(&sibling.join(".venv"), "x");
+    std::fs::write(sibling.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").expect("write");
+    assert!(caches::seed(&fresh, &[sibling], &root.join("store"), &[]).is_empty());
+    assert!(!fresh.join(".venv").exists());
+}
+
+#[test]
+fn nothing_is_seeded_into_a_tree_a_resource_builds() {
+    let (_guard, root) = temp();
+    let sibling = repo(&root, "sibling", "node_modules/\n");
+    let fresh = repo(&root, "fresh", "node_modules/\n");
+    cache(&sibling.join("node_modules/.vitest-cache"), "x");
+    let skip = [Utf8PathBuf::from("node_modules")];
+    assert!(caches::seed(&fresh, &[sibling], &root.join("store"), &skip).is_empty());
+    assert!(!fresh.join("node_modules").exists());
 }

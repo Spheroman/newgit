@@ -20,6 +20,8 @@ pub(super) struct RemoveKeep {
     /// Ignored paths a resource declares `disposable`, deleted with the
     /// workspace for its build to refill (#447).
     pub(super) disposed: Vec<crate::evict::Disposed>,
+    /// Build caches the removal deletes, or stores as the last copy.
+    pub(super) caches: Vec<Utf8PathBuf>,
     /// What the checkpoint said along the way.
     pub(super) warnings: Vec<String>,
     /// Resources the checkpoint could not capture, each with why: their
@@ -35,6 +37,7 @@ struct NotKept {
     /// Whether `lost` starts with the ignored files the removal deletes.
     ignored: bool,
     disposed: Vec<crate::evict::Disposed>,
+    caches: Vec<Utf8PathBuf>,
     /// Git repositories nested in the workspace with no commit: `git add`
     /// refuses them, so no checkpoint can be taken while they are there.
     unborn: Vec<Utf8PathBuf>,
@@ -79,11 +82,6 @@ impl BranchManager {
                      rest (--purge)"
                 ));
             }
-            // What `keep_caches = true` left beside the marker goes now.
-            keep.disposed = crate::caches::kept(&workspace)
-                .into_iter()
-                .map(crate::evict::Disposed::cache)
-                .collect();
             // Only with `force`: `remove_forced` refuses otherwise.
             if workspace.exists() && !crate::materializer::is_evicted_stub(&workspace) {
                 keep.lost.push(format!(
@@ -125,6 +123,7 @@ impl BranchManager {
         let ignored = (!found.lost.is_empty() && found.ignored).then_some(keep.lost.len());
         keep.lost.extend(found.lost);
         keep.disposed = found.disposed;
+        keep.caches = found.caches;
         if !found.unborn.is_empty() && keeping && !force {
             return Err(NewgitError::Unsupported(format!(
                 "not removing `{name}`: {} {} a Git repository of its own with no commit, which \
@@ -432,6 +431,7 @@ impl BranchManager {
             lost,
             ignored: !ignored.is_empty(),
             disposed: plan.disposed,
+            caches: plan.caches,
             unborn,
         })
     }

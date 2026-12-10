@@ -170,45 +170,28 @@ impl std::fmt::Display for Discarded {
     }
 }
 
-/// A path a resource declares `disposable`, or a cache (an ignored
-/// directory holding a `CACHEDIR.TAG`, [`crate::caches`]), dropped with an
-/// evicted or removed workspace: its build refills it (#447).
+/// A path a resource declares `disposable`, dropped with an evicted
+/// workspace: the ignored files under it, which its build refills (#447).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Disposed {
-    /// The path as the resource declares it, or the cache's path.
+    /// The path as the resource declares it.
     pub path: Utf8PathBuf,
-    /// The resource that declares it; `None` for a cache.
-    #[serde(default)]
-    pub resource: Option<String>,
-    /// How many ignored files under it went; `None` for a cache, which is
-    /// never walked.
-    #[serde(default)]
-    pub files: Option<usize>,
-}
-
-impl Disposed {
-    /// A cache at `path`.
-    pub fn cache(path: Utf8PathBuf) -> Self {
-        Self {
-            path,
-            resource: None,
-            files: None,
-        }
-    }
+    /// The resource that declares it.
+    pub resource: String,
+    /// How many ignored files under it went.
+    pub files: usize,
 }
 
 impl std::fmt::Display for Disposed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match (&self.resource, self.files) {
-            (Some(resource), Some(files)) => write!(
-                f,
-                "`{}` ({files} file{}, `{resource}`)",
-                self.path,
-                if files == 1 { "" } else { "s" },
-            ),
-            (Some(resource), None) => write!(f, "`{}` (`{resource}`)", self.path),
-            (None, _) => write!(f, "`{}` (cache)", self.path),
-        }
+        write!(
+            f,
+            "`{}` ({} file{}, `{}`)",
+            self.path,
+            self.files,
+            if self.files == 1 { "" } else { "s" },
+            self.resource
+        )
     }
 }
 

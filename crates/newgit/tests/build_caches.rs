@@ -1,300 +1,201 @@
 //! Build caches with no configuration: an ignored directory holding a
 //! `CACHEDIR.TAG` (what Cargo writes into `target/`) goes with `stop
-//! --evict` and `remove` as declared `disposable` output does, and a new or
-//! restored workspace that lacks one gets a copy-on-write clone of the
-//! newest a sibling has, in the background. `keep_caches = true` in
-//! `~/.newgit/config.toml` keeps them through an eviction instead.
+//! --evict` and `remove` as declared `disposable` output does, the
+//! project's last copy into its cache store, and a workspace `spawn` or
+//! `start` makes gets a copy-on-write clone of the freshest copy before
+//! anything runs in it. A venv is never cloned, and a tagged directory
+//! holding a Git repository is not a cache.
 
 mod evict_support;
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 use evict_support::*;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# made by a test\n";
 
-/// newgit with `HOME` in the test's directory, so this machine's own
-/// `~/.newgit/config.toml` is never read.
-fn ng(temp: &Utf8Path, args: &[&str]) -> Run {
-    std::fs::create_dir_all(temp.join("home/.newgit")).expect("mkdir home");
-    newgit_env(
-        &temp.join("store"),
-        args,
-        &[
-            ("HOME", temp.join("home").as_str()),
-            ("GIT_AUTHOR_NAME", "test"),
-            ("GIT_AUTHOR_EMAIL", "test@example.com"),
-            ("GIT_COMMITTER_NAME", "test"),
-            ("GIT_COMMITTER_EMAIL", "test@example.com"),
-        ],
-    )
+fn cache(dir: &Utf8Path, content: &str) {
+    std::fs::create_dir_all(dir.join("debug")).expect("mkdir");
+    std::fs::write(dir.join("CACHEDIR.TAG"), TAG).expect("tag");
+    std::fs::write(dir.join("debug/build"), content).expect("write");
 }
 
-fn ng_ok(temp: &Utf8Path, args: &[&str]) -> Run {
-    let run = ng(temp, args);
-    assert!(
-        run.status.success(),
-        "newgit {args:?} failed:\nstdout:\n{}\nstderr:\n{}",
-        run.stdout,
-        run.stderr
-    );
-    run
-}
-
-/// A `target/` that says it is a cache, holding `build` with `content`.
-fn cache(workspace: &Utf8Path, content: &str) {
-    std::fs::create_dir_all(workspace.join("target/debug")).expect("mkdir");
-    std::fs::write(workspace.join("target/CACHEDIR.TAG"), TAG).expect("tag");
-    std::fs::write(workspace.join("target/debug/build"), content).expect("write");
-}
-
-/// Whether this filesystem clones: where it does not, seeding must skip
-/// rather than copy.
+/// Whether this filesystem clones: where it does not, nothing is seeded.
 fn clones_here(temp: &Utf8Path) -> bool {
-    let from = temp.join("probe");
-    std::fs::create_dir_all(&from).expect("mkdir");
-    std::fs::write(from.join("f"), "x").expect("write");
-    let ok = newgit_core::caches::clone_tree(&from, &temp.join("probe-clone")).is_ok();
+    cache(&temp.join("probe"), "x");
+    let ok =
+        newgit_core::caches::clone_tree(&temp.join("probe"), &temp.join("probe-clone")).is_ok();
     let _ = std::fs::remove_dir_all(temp.join("probe-clone"));
     ok
 }
 
-/// Wait for the background seeding of `instance` to finish: it writes its
-/// log, a line per cache, when it is done.
-fn seeded(temp: &Utf8Path, instance: &str) -> String {
-    for _ in 0..400 {
-        let text = std::fs::read_to_string(log_of(temp, instance)).unwrap_or_default();
-        if !text.is_empty() {
-            return text;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    panic!("no seeding log for `{instance}`");
+fn json_of(run: &Run) -> Value {
+    serde_json::from_str(&run.stdout).expect("json")
 }
 
-fn log_of(temp: &Utf8Path, instance: &str) -> Utf8PathBuf {
-    let store = newgit_core::store::MetadataStore::discover(&temp.join("store"))
-        .expect("store")
-        .store;
-    let slug = store.find_branch(instance).expect("instance").slug;
-    store.paths().logs.join(slug).join("caches.log")
+fn read(path: &Utf8Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
 }
 
 #[test]
-fn a_cache_goes_with_an_eviction_without_a_declaration() {
-    let (_guard, temp) = tempdir("caches-evict");
-    setup(&temp);
-    ng_ok(&temp, &["spawn", "x"]);
+fn the_last_copy_is_stored_at_eviction_and_seeded_back_at_start() {
+    let (_guard, temp) = tempdir("caches-last-copy");
+    let store = setup(&temp);
+    let repo = store.paths().project_root.clone();
+    newgit_ok(&repo, &["spawn", "x"]);
     let ws = temp.join("workspaces/x");
-    cache(&ws, "built\n");
+    cache(&ws.join("target"), "built\n");
     std::fs::write(ws.join("notes.txt"), "mine\n").expect("write");
 
-    let run = ng_ok(&temp, &["stop", "--evict", "x", "--json"]);
-    let out: Value = serde_json::from_str(&run.stdout).expect("json");
+    let out = json_of(&newgit_ok(&repo, &["stop", "--evict", "x", "--json"]));
     assert_eq!(
-        out["evicted"]["disposed"],
-        serde_json::json!([{ "path": "target", "resource": null, "files": null }]),
-        "{}",
-        run.stdout
+        out["caches"],
+        json!([{ "path": "target", "action": "stored" }])
     );
-    assert_eq!(out["evicted"]["discarded"], serde_json::json!([]));
-    assert_eq!(out["evicted"]["kept"], serde_json::json!([]));
+    assert_eq!(out["evicted"]["disposed"], json!([]));
+    assert_eq!(out["evicted"]["discarded"], json!([]));
     assert!(!ws.join("target").exists());
+    let stored = store.paths().metadata_root.join("caches/target");
+    assert_eq!(read(&stored.join("debug/build")), "built\n");
 
-    let status = ng_ok(&temp, &["status"]);
-    assert!(
-        status
-            .stdout
-            .contains("dropped as disposable, for its build to refill: `target` (cache)"),
-        "{}",
-        status.stdout
-    );
-    ng_ok(&temp, &["start", "x"]);
-    assert_eq!(
-        std::fs::read_to_string(ws.join("notes.txt")).expect("back"),
-        "mine\n"
-    );
-}
-
-#[test]
-fn an_untagged_ignored_file_beside_a_cache_still_refuses() {
-    let (_guard, temp) = tempdir("caches-refuse");
-    setup(&temp);
-    ng_ok(&temp, &["spawn", "x"]);
-    let ws = temp.join("workspaces/x");
-    cache(&ws, "built\n");
-    // A forged tag is no tag.
-    std::fs::create_dir_all(ws.join("target/other")).expect("mkdir");
-    std::fs::write(ws.join("target/other/CACHEDIR.TAG"), "Signature: no\n").expect("write");
-    std::fs::write(ws.join(".gitignore"), "target/\n.env\n").expect("write");
-    git(&ws, &["add", ".gitignore"]);
-    git(&ws, &["commit", "-q", "-m", "ignore .env"]);
-    std::fs::write(ws.join(".env"), "SECRET=1\n").expect("write");
-
-    let run = ng(&temp, &["stop", "--evict", "x"]);
-    assert!(!run.status.success(), "{}", run.stdout);
-    assert!(run.stderr.contains("`.env`"), "{}", run.stderr);
-    assert!(!run.stderr.contains("`target"), "{}", run.stderr);
-    assert!(
-        ws.join("target/debug/build").exists(),
-        "nothing was deleted"
-    );
-}
-
-#[test]
-fn remove_names_the_cache_it_drops() {
-    let (_guard, temp) = tempdir("caches-remove");
-    setup(&temp);
-    ng_ok(&temp, &["spawn", "x"]);
-    cache(&temp.join("workspaces/x"), "built\n");
-    let run = ng_ok(&temp, &["remove", "x"]);
-    assert!(
-        run.stdout
-            .contains("dropped:   `target` (cache), disposable (its build refills it)"),
-        "{}",
-        run.stdout
-    );
-    assert!(
-        !run.stdout.contains("no checkpoint holds"),
-        "{}",
-        run.stdout
-    );
-}
-
-#[test]
-fn spawn_seeds_a_cache_from_the_newest_sibling() {
-    let (_guard, temp) = tempdir("caches-seed");
-    setup(&temp);
-    ng_ok(&temp, &["spawn", "x"]);
-    ng_ok(&temp, &["spawn", "y"]);
-    cache(&temp.join("workspaces/x"), "older\n");
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    cache(&temp.join("workspaces/y"), "newer\n");
-
-    ng_ok(&temp, &["spawn", "z"]);
-    let ws = temp.join("workspaces/z");
-    let log = seeded(&temp, "z");
+    let out = json_of(&newgit_ok(&repo, &["start", "x", "--json"]));
+    assert_eq!(read(&ws.join("notes.txt")), "mine\n");
     if clones_here(&temp) {
         assert_eq!(
-            std::fs::read_to_string(ws.join("target/debug/build")).expect("seeded"),
-            "newer\n",
-            "{log}"
+            out["caches"],
+            json!([{ "path": "target", "action": "seeded", "from": stored }])
         );
-        assert!(log.contains("`target`: cloned from"), "{log}");
+        assert_eq!(read(&ws.join("target/debug/build")), "built\n");
+        assert_eq!(git_out(&ws, &["status", "--porcelain"]), "?? notes.txt\n");
+    } else {
+        assert_eq!(out["caches"][0]["action"], "not seeded");
+        assert!(!ws.join("target").exists(), "never a full copy");
+    }
+
+    // `cleanup --purge-archived` empties the store.
+    newgit_ok(&repo, &["cleanup", "--purge-archived"]);
+    assert!(!stored.exists());
+}
+
+#[test]
+fn a_cache_another_workspace_holds_is_dropped() {
+    let (_guard, temp) = tempdir("caches-dropped");
+    let store = setup(&temp);
+    let repo = store.paths().project_root.clone();
+    newgit_ok(&repo, &["spawn", "x"]);
+    newgit_ok(&repo, &["spawn", "y"]);
+    cache(&temp.join("workspaces/x/target"), "x\n");
+    cache(&temp.join("workspaces/y/target"), "y\n");
+
+    let run = newgit_ok(&repo, &["stop", "--evict", "x"]);
+    assert!(
+        run.stdout
+            .contains("build cache `target` dropped (its build refills it)"),
+        "{}",
+        run.stdout
+    );
+    assert!(!store.paths().metadata_root.join("caches/target").exists());
+
+    // y held the last copy, now that x is evicted.
+    let out = json_of(&newgit_ok(&repo, &["remove", "y", "--json"]));
+    assert_eq!(
+        out["caches"],
+        json!([{ "path": "target", "action": "stored" }])
+    );
+    assert_eq!(out["disposed"], json!([]));
+}
+
+#[test]
+fn spawn_seeds_from_the_freshest_copy_before_anything_runs() {
+    let (_guard, temp) = tempdir("caches-seed");
+    let store = setup(&temp);
+    let repo = store.paths().project_root.clone();
+    newgit_ok(&repo, &["spawn", "x"]);
+    newgit_ok(&repo, &["spawn", "y"]);
+    cache(&temp.join("workspaces/x/target"), "older\n");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    cache(&temp.join("workspaces/y/target"), "newer\n");
+
+    let out = json_of(&newgit_ok(&repo, &["spawn", "z", "--json"]));
+    let ws = temp.join("workspaces/z");
+    if clones_here(&temp) {
+        assert_eq!(
+            out["caches"],
+            json!([{
+                "path": "target",
+                "action": "seeded",
+                "from": temp.join("workspaces/y/target"),
+            }])
+        );
+        assert_eq!(read(&ws.join("target/debug/build")), "newer\n");
         assert_eq!(git_out(&ws, &["status", "--porcelain"]), "");
     } else {
         assert!(!ws.join("target").exists(), "never a full copy");
-        assert!(log.contains("a full copy is never made"), "{log}");
     }
-    // Nothing is left beside the workspaces.
     let leftovers: Vec<String> = std::fs::read_dir(temp.join("workspaces"))
         .expect("read")
         .flatten()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains(".seeding-"))
+        .filter(|name| name.ends_with(".seeding"))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
 
 #[test]
-fn start_after_an_eviction_seeds_the_cache_again() {
-    let (_guard, temp) = tempdir("caches-start");
-    setup(&temp);
-    if !clones_here(&temp) {
-        return;
-    }
-    ng_ok(&temp, &["spawn", "x"]);
-    ng_ok(&temp, &["spawn", "y"]);
-    cache(&temp.join("workspaces/x"), "x's\n");
-    cache(&temp.join("workspaces/y"), "y's\n");
-    ng_ok(&temp, &["stop", "--evict", "x"]);
-    let ws = temp.join("workspaces/x");
-    assert!(!ws.join("target").exists());
-    let _ = std::fs::remove_file(log_of(&temp, "x"));
+fn a_venv_is_never_seeded() {
+    let (_guard, temp) = tempdir("caches-venv");
+    let store = setup(&temp);
+    let repo = store.paths().project_root.clone();
+    std::fs::write(repo.join(".gitignore"), "target/\n.venv/\n").expect("write");
+    git(&repo, &["commit", "-qam", "ignore .venv"]);
+    newgit_ok(&repo, &["spawn", "x"]);
+    // uv tags its venvs; their scripts name this workspace's python.
+    let venv = temp.join("workspaces/x/.venv");
+    cache(&venv, "x\n");
+    std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").expect("write");
 
-    ng_ok(&temp, &["start", "x"]);
-    let log = seeded(&temp, "x");
+    let out = json_of(&newgit_ok(&repo, &["spawn", "y", "--json"]));
+    assert_eq!(out["caches"], json!([]));
+    assert!(!temp.join("workspaces/y/.venv").exists());
+
+    // A cache all the same: dropped at eviction, and never stored.
+    let out = json_of(&newgit_ok(&repo, &["stop", "--evict", "x", "--json"]));
     assert_eq!(
-        std::fs::read_to_string(ws.join("target/debug/build")).expect("seeded"),
-        "y's\n",
-        "{log}"
+        out["caches"],
+        json!([{ "path": ".venv", "action": "dropped" }])
     );
+    assert!(!store.paths().metadata_root.join("caches/.venv").exists());
 }
 
 #[test]
-fn keep_caches_keeps_them_through_an_eviction() {
-    let (_guard, temp) = tempdir("caches-keep");
-    setup(&temp);
-    std::fs::create_dir_all(temp.join("home/.newgit")).expect("mkdir");
-    std::fs::write(
-        temp.join("home/.newgit/config.toml"),
-        "keep_caches = true\n",
-    )
-    .expect("write");
-    ng_ok(&temp, &["spawn", "x"]);
+fn a_repository_inside_a_tagged_directory_refuses() {
+    let (_guard, temp) = tempdir("caches-git-inside");
+    let store = setup(&temp);
+    let repo = store.paths().project_root.clone();
+    newgit_ok(&repo, &["spawn", "x"]);
     let ws = temp.join("workspaces/x");
-    cache(&ws, "built\n");
-    std::fs::write(ws.join("notes.txt"), "mine\n").expect("write");
+    cache(&ws.join("target"), "built\n");
+    // As `pip install -e git+…` clones into `.venv/src/<pkg>`.
+    std::fs::create_dir_all(ws.join("target/src/pkg/.git")).expect("mkdir");
+    std::fs::write(ws.join("target/src/pkg/work.py"), "mine\n").expect("write");
 
-    let run = ng_ok(&temp, &["stop", "--evict", "x", "--json"]);
-    let out: Value = serde_json::from_str(&run.stdout).expect("json");
-    assert_eq!(
-        out["evicted"]["kept"],
-        serde_json::json!(["target"]),
-        "{}",
-        run.stdout
-    );
-    assert_eq!(out["evicted"]["disposed"], serde_json::json!([]));
-    assert_eq!(
-        std::fs::read_to_string(ws.join("target/debug/build")).expect("kept"),
-        "built\n"
-    );
-    assert!(!ws.join("notes.txt").exists(), "the rest went");
-    // Evicted all the same: a second eviction deletes nothing.
-    ng_ok(&temp, &["stop", "--evict", "x"]);
-    assert!(ws.join("target/debug/build").exists());
-
-    ng_ok(&temp, &["start", "x"]);
-    assert_eq!(
-        std::fs::read_to_string(ws.join("notes.txt")).expect("back"),
-        "mine\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(ws.join("target/debug/build")).expect("still there"),
-        "built\n"
-    );
-    assert!(!ws.join(".newgit/local/kept-caches").exists());
-    assert_eq!(git_out(&ws, &["status", "--porcelain"]), "?? notes.txt\n");
-
-    // And an evicted one with its cache kept removes cleanly.
-    ng_ok(&temp, &["stop", "--evict", "x"]);
-    let run = ng_ok(&temp, &["remove", "x"]);
-    assert!(run.stdout.contains("`target` (cache)"), "{}", run.stdout);
-    assert!(!ws.exists());
-}
-
-#[test]
-fn something_written_beside_a_kept_cache_still_stops_the_restore() {
-    let (_guard, temp) = tempdir("caches-keep-written");
-    setup(&temp);
-    std::fs::create_dir_all(temp.join("home/.newgit")).expect("mkdir");
-    std::fs::write(
-        temp.join("home/.newgit/config.toml"),
-        "keep_caches = true\n",
-    )
-    .expect("write");
-    ng_ok(&temp, &["spawn", "x"]);
-    let ws = temp.join("workspaces/x");
-    cache(&ws, "built\n");
-    ng_ok(&temp, &["stop", "--evict", "x"]);
-    std::fs::write(ws.join("stray.txt"), "written since\n").expect("write");
-
-    let run = ng(&temp, &["start", "x"]);
-    assert!(!run.status.success(), "{}", run.stdout);
+    let run = refused(&repo, &["stop", "--evict", "x"], "not evicting `x`");
+    assert!(run.stderr.contains("`target/ (3 files)`"), "{}", run.stderr);
     assert!(
-        run.stderr.contains("holds more than its marker"),
-        "{}",
-        run.stderr
+        ws.join("target/src/pkg/work.py").exists(),
+        "nothing was deleted"
     );
-    assert!(ws.join("stray.txt").exists());
+}
+
+#[test]
+fn a_forged_tag_is_no_tag() {
+    let (_guard, temp) = tempdir("caches-forged");
+    let store = setup(&temp);
+    let repo = store.paths().project_root.clone();
+    newgit_ok(&repo, &["spawn", "x"]);
+    let ws = temp.join("workspaces/x");
+    std::fs::create_dir_all(ws.join("target")).expect("mkdir");
+    std::fs::write(ws.join("target/CACHEDIR.TAG"), "Signature: no\n").expect("write");
+    refused(&repo, &["stop", "--evict", "x"], "`target/ (1 file)`");
+    assert!(ws.join("target/CACHEDIR.TAG").exists());
 }

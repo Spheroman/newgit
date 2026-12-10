@@ -10,7 +10,12 @@
 set -euo pipefail
 
 NEWGIT=${1:-newgit}
-NEWGIT=$(command -v "$NEWGIT" || echo "$NEWGIT")
+# A path (`./target/debug/newgit`) made absolute before anything `cd`s;
+# a bare name is looked up on PATH.
+case "$NEWGIT" in
+  */*) NEWGIT="$(cd "$(dirname "$NEWGIT")" && pwd)/$(basename "$NEWGIT")" ;;
+  *) NEWGIT=$(command -v "$NEWGIT" || echo "$NEWGIT") ;;
+esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/core-promise.XXXXXX")
 project="$work/app"
 cleanup() {

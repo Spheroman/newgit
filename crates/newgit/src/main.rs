@@ -171,12 +171,12 @@ enum Command {
         instance: Option<String>,
         /// Also checkpoint the instance and delete its workspace, to free
         /// its disk; `newgit start` brings it back from that checkpoint.
-        /// Caches (an ignored directory holding a `CACHEDIR.TAG`, such as
-        /// Cargo's `target/`) and `disposable` output are dropped, unless
-        /// `keep_caches = true` in `~/.newgit/config.toml`. Refuses,
-        /// deleting nothing, when the workspace holds what would not come
-        /// back: other ignored files no tracker owns and no resource
-        /// rebuilds (listed), a merge or rebase in the middle, hand edits to a
+        /// Build caches (an ignored directory holding a `CACHEDIR.TAG`,
+        /// such as Cargo's `target/`) go too, the project's last copy into
+        /// its cache store. Refuses, deleting nothing, when the workspace
+        /// holds what would not come back: other ignored files no tracker
+        /// owns and no resource rebuilds (listed; declare build output as
+        /// a resource), a merge or rebase in the middle, hand edits to a
         /// rendered file, an untracked repository, an initialized
         /// submodule, a linked worktree, or a process still working in it
         /// (the shell it was run from included: run it from outside)
@@ -490,16 +490,6 @@ enum Command {
     Members {
         #[command(subcommand)]
         command: remote_cmd::MembersCommand,
-    },
-    /// Clone the build caches an instance's workspace lacks from the
-    /// project's other workspaces, never run by hand: `spawn` and `start`
-    /// leave it running in the background
-    #[command(hide = true)]
-    SeedCaches {
-        /// The project's root, which the store is found from
-        project: Utf8PathBuf,
-        /// The instance whose workspace is seeded
-        instance: String,
     },
     /// Git credential helper for the newgit remote, never run by hand: Git
     /// calls `newgit credential get` and reads a short-lived repo password
@@ -857,11 +847,7 @@ fn main() -> Result<()> {
     // hours away.
     let defers = !matches!(
         cli.command,
-        Command::Serve(_)
-            | Command::Run(_)
-            | Command::Start { .. }
-            | Command::Stop { .. }
-            | Command::SeedCaches { .. }
+        Command::Serve(_) | Command::Run(_) | Command::Start { .. } | Command::Stop { .. }
     );
     // And its reads: one `cat-file` per repository, and a read repeated
     // with nothing written since answered as before
@@ -1081,50 +1067,7 @@ fn dispatch(command: Command) -> Result<()> {
         Command::Members { command } => remote_cmd::members(command),
         Command::Credential { operation } => remote_cmd::credential(&operation),
         Command::ClaudeCode { command } => claude_code::run(command),
-        Command::SeedCaches { project, instance } => seed_caches(&project, &instance),
     }
-}
-
-/// Fill the build caches `instance`'s workspace lacks, in a process of its
-/// own (`newgit seed-caches`), so `spawn` and `start` return before the
-/// clone is made. What it does goes to the instance's `caches.log`.
-fn seed_caches_later(manager: &BranchManager, branch: &BranchInstance) {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    let log = manager.seed_caches_log(branch);
-    if let Some(parent) = log.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let output = || {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log)
-            .map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from)
-    };
-    use std::os::unix::process::CommandExt as _;
-    // Its own process group, so the terminal's ^C to this command does
-    // not reach it, and `/` as its directory, so it never sits in a
-    // workspace an eviction would wait on.
-    let _ = std::process::Command::new(exe)
-        .arg("seed-caches")
-        .arg(manager.store().paths().project_root.as_str())
-        .arg(&branch.slug)
-        .current_dir("/")
-        .stdin(std::process::Stdio::null())
-        .stdout(output())
-        .stderr(output())
-        .process_group(0)
-        .spawn();
-}
-
-fn seed_caches(project: &Utf8Path, instance: &str) -> Result<()> {
-    let manager = BranchManager::open(MetadataStore::discover(project)?.store)?;
-    for line in manager.seed_caches(instance)? {
-        println!("{line}");
-    }
-    Ok(())
 }
 
 /// The definition format, shipped inside the binary. An installed crate has
@@ -1513,7 +1456,6 @@ fn spawn_from_checkpoint(
         format!("`{spec}` is not `<instance>/<checkpoint>`, e.g. `fix-login/ckpt_003`")
     })?;
     let outcome = manager.spawn_from_checkpoint(name, instance, checkpoint)?;
-    seed_caches_later(manager, &outcome.branch);
     report_spawned_checkpoint(manager, &outcome, spec, json, None)
 }
 
@@ -1759,7 +1701,6 @@ fn spawn(args: SpawnArgs) -> Result<()> {
             private: args.private,
         },
     )?;
-    seed_caches_later(&manager, &outcome.branch);
     // After the autostart, which is the only thing that leaves a process up
     // with its port not yet answering: give it the longest `[ready]
     // timeout_seconds` of what is bound (five seconds unless one says), then
@@ -1798,6 +1739,7 @@ fn spawn(args: SpawnArgs) -> Result<()> {
                     "tracker": tracker, "commits": count, "follow": follow,
                 })).collect::<Vec<_>>(),
                 "template_warning": outcome.template_warning,
+                "caches": outcome.caches,
                 "left_behind": outcome.left_behind,
                 "resources": resources,
                 "started": stop_start_resources_json(&outcome.started),
@@ -1840,6 +1782,9 @@ fn spawn(args: SpawnArgs) -> Result<()> {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
+    }
+    for cache in &outcome.caches {
+        println!("  {cache}");
     }
     println!(
         "  source:    {} @ {} {branch_note}",
@@ -2461,13 +2406,7 @@ fn stop_start(instance: Option<String>, json: bool, which: StopStart) -> Result<
         StopStart::Evict { discard_ignored } => {
             manager.evict_instance(&instance, discard_ignored)?
         }
-        StopStart::Start => {
-            let outcome = manager.start_instance(&instance)?;
-            if let Ok(branch) = manager.store().find_branch(&outcome.instance) {
-                seed_caches_later(&manager, &branch);
-            }
-            outcome
-        }
+        StopStart::Start => manager.start_instance(&instance)?,
     };
     // As the end of `spawn` does (#276): what `start` brought up has its
     // `[ready] timeout_seconds` to pass its check, and one that does not is
@@ -2526,12 +2465,14 @@ fn stop_start_json(outcome: &StopStartOutcome) -> serde_json::Value {
     if !outcome.warnings.is_empty() {
         json["warnings"] = serde_json::json!(outcome.warnings);
     }
+    if !outcome.caches.is_empty() {
+        json["caches"] = serde_json::json!(outcome.caches);
+    }
     match &outcome.workspace {
         Some(WorkspaceChange::Evicted {
             checkpoint,
             discarded,
             disposed,
-            kept,
             not_kept,
         }) => {
             json["evicted"] = serde_json::json!({
@@ -2543,10 +2484,6 @@ fn stop_start_json(outcome: &StopStartOutcome) -> serde_json::Value {
                         "resource": disposed.resource,
                         "files": disposed.files,
                     }))
-                    .collect::<Vec<_>>(),
-                "kept": kept
-                    .iter()
-                    .map(|kept| kept.path.clone())
                     .collect::<Vec<_>>(),
                 "discarded": discarded
                     .iter()
@@ -2745,11 +2682,13 @@ fn print_stop_start(outcome: &StopStartOutcome, which: StopStart) {
         return;
     }
     print_stopped_or_started(outcome, which);
+    for cache in &outcome.caches {
+        println!("{cache}");
+    }
     if let Some(WorkspaceChange::Evicted {
         checkpoint,
         discarded,
         disposed,
-        kept,
         not_kept,
     }) = &outcome.workspace
     {
@@ -2764,12 +2703,6 @@ fn print_stop_start(outcome: &StopStartOutcome, which: StopStart) {
             println!("Dropped as disposable (its build refills it):");
             for disposed in disposed {
                 println!("  {disposed}");
-            }
-        }
-        if !kept.is_empty() {
-            println!("Kept in place (`keep_caches = true`):");
-            for kept in kept {
-                println!("  {kept}");
             }
         }
         if !discarded.is_empty() {
@@ -5514,7 +5447,7 @@ fn remove(
     }
     if !outcome.disposed.is_empty() {
         println!(
-            "  dropped:   {}, disposable (its build refills it)",
+            "  dropped:   {}, declared disposable (its build refills it)",
             outcome
                 .disposed
                 .iter()
@@ -5522,6 +5455,9 @@ fn remove(
                 .collect::<Vec<_>>()
                 .join(", ")
         );
+    }
+    for cache in &outcome.caches {
+        println!("  {cache}");
     }
     for what in &outcome.lost {
         println!("  lost:      {what}");
@@ -5659,6 +5595,7 @@ fn remove_json(manager: &BranchManager, outcome: &RemoveOutcome) -> serde_json::
                 "files": disposed.files,
             }))
             .collect::<Vec<_>>(),
+        "caches": outcome.caches,
         "unsaved_workspace_head": outcome.unsaved_workspace_head,
         "saved_copies": outcome.saved_copies,
         "kept_checkpoints": outcome.kept_checkpoints,

@@ -52,14 +52,10 @@ inside a workspace):
   still in the directory (run it from outside the workspace). Not kept, and
   said first: reflogs other than the stash's, intent-to-add entries,
   hand-set assume-unchanged/skip-worktree flags, setuid/setgid/sticky bits,
-  and hand-set values on config keys newgit sets itself. A cache (an
-  ignored directory holding a `CACHEDIR.TAG`, such as Cargo's `target/`)
-  and build output a resource declares `disposable` (#447) are dropped
-  with the workspace instead of refusing, and named (`disposed` in
-  `--json`, and in `status`); the build refills them, and `start` clones
-  a cache back from another instance first. `keep_caches = true` in
-  `~/.newgit/config.toml` keeps them in place instead (`kept` in
-  `--json`). Evicting frees an
+  and hand-set values on config keys newgit sets itself. Build output a
+  resource declares `disposable` (`disposable = ["target"]`, #447) is
+  dropped with the workspace instead of refusing, and named (`disposed` in
+  `--json`, and in `status`); the build refills it. Evicting frees an
   untracked file's blob only once a restore brought the checkpoint holding
   it back, a later eviction supersedes it, `newgit cleanup` collects it,
   and the store's own `git gc` runs (#446). A restore
@@ -71,8 +67,7 @@ inside a workspace):
   work comes back with `newgit spawn <instance> --from-checkpoint
   <instance>/<id>`, and names what no checkpoint holds (ignored files
   nothing rebuilds, the stash, branches only the workspace has, a nested
-  Git repository) as `lost`, and caches and `disposable` output as
-  dropped. A
+  Git repository) as `lost`, and `disposable` output as dropped. A
   resource whose capture failed keeps its state when that state is
   outside the workspace: its `[cleanup]` does not run, and `left` names
   it with that command, unless `--force`. One whose state is in the

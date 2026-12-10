@@ -304,5 +304,7 @@ fn cleanup_keeps_a_template_in_use_and_removes_one_that_is_not() {
         .expect("cleanup");
     assert!(cleaned.orphan_workspaces.contains(&template));
     assert!(!template.exists());
-    assert!(!Utf8PathBuf::from(format!("{template}.lock")).exists());
+    // Its lock stays: unlinked, a spawn waiting on it would hold a lock no
+    // later spawn sees.
+    assert!(Utf8PathBuf::from(format!("{template}.lock")).exists());
 }

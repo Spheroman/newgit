@@ -3123,7 +3123,7 @@ fn set_sparse(repo: &Utf8Path, patterns: &[String]) -> Result<()> {
 }
 
 /// Whether two existing directories are on the same filesystem.
-fn same_device(a: &Utf8Path, b: &Utf8Path) -> Result<bool> {
+pub(crate) fn same_device(a: &Utf8Path, b: &Utf8Path) -> Result<bool> {
     use std::os::unix::fs::MetadataExt;
     let device = |path: &Utf8Path| {
         std::fs::metadata(path)
@@ -3135,12 +3135,12 @@ fn same_device(a: &Utf8Path, b: &Utf8Path) -> Result<bool> {
 
 /// Clone a whole directory tree in one call: `clonefile(2)` on macOS.
 #[cfg(target_os = "macos")]
-fn clone_dir(source: &Utf8Path, destination: &Utf8Path) -> std::io::Result<()> {
+pub(crate) fn clone_dir(source: &Utf8Path, destination: &Utf8Path) -> std::io::Result<()> {
     reflink_copy::reflink(source, destination)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn clone_dir(_source: &Utf8Path, _destination: &Utf8Path) -> std::io::Result<()> {
+pub(crate) fn clone_dir(_source: &Utf8Path, _destination: &Utf8Path) -> std::io::Result<()> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 

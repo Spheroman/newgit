@@ -25,6 +25,7 @@ const LOCAL_GITIGNORE: &str = "\
 /state/
 /checkpoints/
 /installs/
+/caches/
 ";
 
 const SCRIPTS_README: &str = "\
@@ -605,21 +606,30 @@ impl MetadataStore {
     /// store written under an `.newgit/.gitignore` that predates it would
     /// put several gigabytes of `node_modules` into `git status`.
     pub fn install_store(&self) -> InstallStore {
-        let _ = self.ensure_installs_ignored();
+        let _ = self.ensure_ignored("/installs/");
         InstallStore::at(self.paths.installs.clone())
     }
 
-    fn ensure_installs_ignored(&self) -> Result<()> {
+    /// Where the project keeps the last copy of each build cache, at
+    /// `.newgit/caches/<path in the workspace>` (see [`crate::caches`]),
+    /// ignored as the install store is.
+    pub fn cache_store(&self) -> Utf8PathBuf {
+        let _ = self.ensure_ignored("/caches/");
+        self.paths.metadata_root.join("caches")
+    }
+
+    fn ensure_ignored(&self, rule: &str) -> Result<()> {
         let path = self.paths.metadata_root.join(".gitignore");
         let contents = std::fs::read_to_string(&path).unwrap_or_default();
-        if contents.lines().any(|line| line.trim() == "/installs/") {
+        if contents.lines().any(|line| line.trim() == rule) {
             return Ok(());
         }
         let mut updated = contents;
         if !updated.is_empty() && !updated.ends_with('\n') {
             updated.push('\n');
         }
-        updated.push_str("/installs/\n");
+        updated.push_str(rule);
+        updated.push('\n');
         std::fs::write(&path, updated).map_err(|source| NewgitError::io(path, source))
     }
 

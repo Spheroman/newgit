@@ -1,4 +1,3 @@
-- `newgit cleanup` after the last instance is removed leaves nothing under
-  the workspace root: the source template and its lock went unclaimed but
-  were kept forever, and the root stayed. A template is now collected like
-  any other once no instance uses it, and the next `spawn` makes it again.
+- `newgit cleanup` collects the source template once no instance uses it,
+  as it already did sparse templates; it was kept forever. The next
+  `spawn` makes it again. Its lock file stays, never unlinked.

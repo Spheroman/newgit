@@ -411,6 +411,8 @@ impl SpawnFromCheckpointOutcome {
 pub struct SpawnOutcome {
     pub branch: BranchInstance,
     pub record_path: Utf8PathBuf,
+    /// Build caches cloned in from another workspace ([`crate::caches`]).
+    pub caches: Vec<crate::caches::CacheChange>,
     /// False when the instance attached to a pre-existing source branch.
     pub created_source_branch: bool,
     pub trackers: Vec<TrackerBindOutcome>,
@@ -792,6 +794,9 @@ pub struct StopStartOutcome {
     pub workspace: Option<WorkspaceChange>,
     /// Said along the way, as `undo` says them, by the restore.
     pub warnings: Vec<String>,
+    /// Build caches dropped or stored by an eviction, or cloned into the
+    /// workspace a `start` brought back ([`crate::caches`]).
+    pub caches: Vec<crate::caches::CacheChange>,
 }
 
 /// A claimed port `newgit start` found held by a program that is not newgit
@@ -848,12 +853,9 @@ pub enum WorkspaceChange {
     Evicted {
         checkpoint: String,
         discarded: Vec<crate::evict::Discarded>,
-        /// Ignored paths a resource declares `disposable`, and caches,
-        /// dropped with the workspace for its build to refill (#447).
+        /// Ignored paths a resource declares `disposable`, dropped with the
+        /// workspace for its build to refill (#447).
         disposed: Vec<crate::evict::Disposed>,
-        /// Those left in place beside the marker instead, because this
-        /// machine says `keep_caches = true`.
-        kept: Vec<crate::evict::Disposed>,
         /// What of the workspace's `.git/` no checkpoint and no save keeps
         /// (reflogs, intent-to-add, hand-set index flags), said before the
         /// delete.
@@ -1225,6 +1227,9 @@ pub struct RemoveOutcome {
     /// Ignored paths a resource declares `disposable`, deleted with the
     /// workspace for its build to refill (#447).
     pub disposed: Vec<crate::evict::Disposed>,
+    /// Build caches dropped with the workspace, or stored as the project's
+    /// last copy ([`crate::caches`]).
+    pub caches: Vec<crate::caches::CacheChange>,
     /// What the removal deleted that no checkpoint holds (ignored files
     /// nothing rebuilds, Git-only state such as the stash, and with
     /// `--purge` or a failed checkpoint under `--force`, uncommitted work),
@@ -4324,6 +4329,8 @@ impl BranchManager {
         // -A`, can commit into source history.
         self.ensure_workspace_excludes(&branch)?;
         self.ensure_workspace_push(&branch)?;
+        // Before any `prepare` or autostart runs in it.
+        let caches = self.seed_caches(&branch);
 
         let mut tracker_outcomes = Vec::new();
         for definition in &self.trackers {
@@ -4371,6 +4378,7 @@ impl BranchManager {
         Ok(SpawnOutcome {
             branch,
             record_path,
+            caches,
             created_source_branch,
             trackers: tracker_outcomes,
             resources: resource_outcomes,
@@ -9357,6 +9365,7 @@ impl BranchManager {
             _ => None,
         };
 
+        let caches = self.put_away_caches(&branch, &branch.workspace_path, &keep.caches);
         self.materializer().remove(&branch)?;
         // What an eviction kept of its Git, and a workspace it left half
         // deleted.
@@ -9438,6 +9447,7 @@ impl BranchManager {
             kept_checkpoints,
             checkpoint: keep.checkpoint,
             disposed: keep.disposed,
+            caches,
             lost: keep.lost,
             left,
             warnings: keep.warnings,
@@ -10183,41 +10193,23 @@ impl BranchManager {
             .extend(self.saved_copy_warnings(&workspace_root, &branches));
         for orphan in orphans {
             if !dry_run {
-                // A template a spawn is cloning from right now holds this
-                // lock; it stays until the next cleanup.
-                let lock_path = Utf8PathBuf::from(format!("{orphan}.lock"));
-                let lock = std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&lock_path)
-                    .ok();
+                // A template a spawn is cloning from holds its lock, and
+                // stays until the next cleanup. The lock file itself stays:
+                // unlinked, a spawn waiting on it would lock a file no
+                // later spawn opens.
+                let lock = std::fs::File::open(format!("{orphan}.lock")).ok();
                 if lock.as_ref().is_some_and(|lock| lock.try_lock().is_err()) {
                     continue;
                 }
                 std::fs::remove_dir_all(&orphan)
                     .map_err(|source| NewgitError::io(&orphan, source))?;
-                let _ = std::fs::remove_file(&lock_path);
             }
             outcome.orphan_workspaces.push(orphan);
         }
-        // With no instance left, nothing is kept under the root: a lock a
-        // template left without its directory, then the root itself if that
-        // emptied it.
-        if !dry_run && live.is_empty() {
-            for entry in std::fs::read_dir(&workspace_root)
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if let Some(dir) = name.strip_suffix(".lock")
-                    && (dir == SOURCE_TEMPLATE_DIR
-                        || dir.starts_with(crate::materializer::SPARSE_TEMPLATE_PREFIX))
-                    && std::fs::symlink_metadata(workspace_root.join(dir)).is_err()
-                {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-            let _ = std::fs::remove_dir(&workspace_root);
+        // The last copies of build caches go with the archived checkpoints,
+        // or once no instance is left to want them.
+        if !dry_run && (archived == ArchivedCheckpoints::Purge || live.is_empty()) {
+            let _ = crate::evict::delete_tree(&self.store.paths().metadata_root.join("caches"));
         }
 
         // Stale pid numbers: retired to `stopped` in place, not removed —
@@ -16930,6 +16922,7 @@ impl BranchManager {
             moved_ports: Vec::new(),
             workspace: None,
             warnings: Vec::new(),
+            caches: Vec::new(),
         })
     }
 
@@ -16957,10 +16950,11 @@ impl BranchManager {
         // Deleted by hand: made again, from the latest checkpoint or the
         // source branch, before anything is started in it.
         if branch.evicted.is_none() && std::fs::symlink_metadata(&branch.workspace_path).is_err() {
-            let (checkpoint, warnings) = self.rebuild_deleted(branch)?;
+            let (checkpoint, warnings, caches) = self.rebuild_deleted(branch)?;
             let branch = self.store.find_branch(instance)?;
             let mut outcome = self.start_resources(lock, branch)?;
             outcome.workspace = Some(WorkspaceChange::Rebuilt { checkpoint });
+            outcome.caches = caches;
             outcome.warnings.splice(0..0, warnings);
             outcome.warnings.extend(notices);
             return Ok(outcome);
@@ -16970,10 +16964,11 @@ impl BranchManager {
             outcome.warnings.extend(notices);
             return Ok(outcome);
         };
-        let warnings = self.restore_evicted(branch, &checkpoint)?;
+        let (warnings, caches) = self.restore_evicted(branch, &checkpoint)?;
         let branch = self.store.find_branch(instance)?;
         let mut outcome = self.start_resources(lock, branch)?;
         outcome.workspace = Some(WorkspaceChange::Restored { checkpoint });
+        outcome.caches = caches;
         outcome.warnings.splice(0..0, warnings);
         outcome.warnings.extend(notices);
         Ok(outcome)
@@ -17026,6 +17021,7 @@ impl BranchManager {
                 moved_ports: Vec::new(),
                 workspace: None,
                 warnings: Vec::new(),
+                caches: Vec::new(),
             });
         }
         self.require_resolvable_graph()?;
@@ -17177,6 +17173,7 @@ impl BranchManager {
             moved_ports: report.moved_ports,
             workspace: None,
             warnings: report.warnings,
+            caches: Vec::new(),
         })
     }
 

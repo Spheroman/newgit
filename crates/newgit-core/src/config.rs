@@ -169,32 +169,6 @@ pub fn personal_role_defaults(project: &str) -> std::collections::BTreeMap<Strin
         .unwrap_or_default()
 }
 
-/// Whether `newgit stop --evict` keeps build caches in place on this
-/// machine instead of dropping them, from `~/.newgit/config.toml`:
-///
-/// ```toml
-/// keep_caches = true
-/// ```
-///
-/// A machine's setting, not a project's: it trades disk for a warm first
-/// build after `start`, and disk is the machine's. Unreadable or absent
-/// means false.
-pub fn keep_caches() -> bool {
-    #[derive(serde::Deserialize, Default)]
-    struct Personal {
-        #[serde(default)]
-        keep_caches: bool,
-    }
-    let Ok(home) = std::env::var("HOME") else {
-        return false;
-    };
-    let path = std::path::Path::new(&home).join(".newgit/config.toml");
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| toml::from_str::<Personal>(&text).ok())
-        .is_some_and(|personal| personal.keep_caches)
-}
-
 #[cfg(test)]
 mod tests {
     use camino::Utf8Path;

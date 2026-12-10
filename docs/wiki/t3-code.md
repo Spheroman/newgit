@@ -65,13 +65,9 @@ declared, a rebase in the middle, a shell still in the directory) refuses
 and leaves the thread stopped, on disk. The server has to run it with its
 working directory outside the workspace: run from inside, it refuses, since
 the directory would be deleted under the caller. A Rust workspace is
-freed with no setup: Cargo marks `target/` as a cache (`CACHEDIR.TAG`), so
-the eviction drops it and says so, and `start` clones it back
-copy-on-write from the instance that built most recently. Other build
-output is freed once it is declared disposable, in a resource such as
-`.newgit/resources/build-output.toml` holding `ownership = "workspace"`
-and `disposable = [".next/cache"]` (#447). `keep_caches = true` in
-`~/.newgit/config.toml` keeps them through the eviction instead. Each settle/unsettle
+freed with no setup: `target/` is a build cache (`CACHEDIR.TAG`), so the
+eviction drops it, or keeps the project's last copy in `.newgit/caches/`,
+and `start` clones it back copy-on-write. Each settle/unsettle
 cycle leaves an evict checkpoint behind, often the only checkpoint of that
 turn's end state. `newgit cleanup` collects one only after an unsettle
 restored it and a later settle superseded it (#446), never the one a

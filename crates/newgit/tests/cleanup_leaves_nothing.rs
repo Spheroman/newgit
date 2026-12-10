@@ -1,20 +1,22 @@
 //! `remove` of a project's last instance, then `cleanup --purge-archived`,
-//! leaves nothing under the workspace root: not the source template, not
-//! its lock, not a cache clone whose process died, not the root.
+//! leaves nothing under the workspace root but the source template's lock
+//! file, which is never unlinked: not the template, not a cache clone a
+//! seeding left, and not the project's cache store.
 
 mod evict_support;
 
 use evict_support::*;
 
 #[test]
-fn cleanup_after_the_last_remove_leaves_nothing() {
+fn cleanup_after_the_last_remove_leaves_only_the_template_lock() {
     let (_guard, temp) = tempdir("cleanup-nothing");
     let store = setup(&temp);
     let repo = store.paths().project_root.clone();
     newgit_ok(&repo, &["spawn", "x"]);
     let root = temp.join("workspaces");
-    // What a seeding whose process is gone left behind.
-    std::fs::create_dir_all(root.join(".x.seeding-999999-0/debug")).expect("mkdir");
+    // What a seeding cut short left behind.
+    std::fs::create_dir_all(root.join(".x.seeding/debug")).expect("mkdir");
+    std::fs::create_dir_all(store.paths().metadata_root.join("caches/target")).expect("mkdir");
     newgit_ok(&repo, &["remove", "x"]);
     newgit_ok(&repo, &["cleanup", "--purge-archived"]);
     let left: Vec<String> = std::fs::read_dir(&root)
@@ -22,11 +24,12 @@ fn cleanup_after_the_last_remove_leaves_nothing() {
             entries
                 .flatten()
                 .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| !name.ends_with(".lock"))
                 .collect()
         })
         .unwrap_or_default();
     assert!(left.is_empty(), "left behind: {left:?}");
-    assert!(!root.exists());
+    assert!(!store.paths().metadata_root.join("caches").exists());
 }
 
 #[test]
@@ -35,9 +38,14 @@ fn cleanup_keeps_what_a_live_instance_uses() {
     let store = setup(&temp);
     let repo = store.paths().project_root.clone();
     newgit_ok(&repo, &["spawn", "x"]);
+    std::fs::create_dir_all(temp.join("workspaces/.x.seeding")).expect("mkdir");
     newgit_ok(&repo, &["cleanup"]);
     let root = temp.join("workspaces");
     assert!(root.join("x").is_dir());
+    assert!(
+        root.join(".x.seeding").is_dir(),
+        "a live workspace's seeding is its own"
+    );
     #[cfg(target_os = "macos")]
     assert!(root.join(".source-template").is_dir());
 }

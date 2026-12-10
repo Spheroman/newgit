@@ -586,12 +586,24 @@ fn copy_tree(source: &Utf8Path, destination: &Utf8Path, method: CopyMethod) -> R
 #[cfg(target_os = "macos")]
 fn clone_tree(source: &Utf8Path, destination: &Utf8Path) -> bool {
     let is_link = std::fs::symlink_metadata(source).is_ok_and(|meta| meta.is_symlink());
-    !is_link && reflink_copy::reflink(source, destination).is_ok()
+    !is_link && crate::source::clone_dir(source, destination).is_ok()
 }
 
 #[cfg(not(target_os = "macos"))]
 fn clone_tree(_source: &Utf8Path, _destination: &Utf8Path) -> bool {
     false
+}
+
+/// `cp --reflink=always` of a file, or of a tree (`tree`), which fails
+/// rather than copy where the filesystem cannot clone. Not for macOS,
+/// whose `cp -c` falls back to copying ([`crate::source::clone_dir`]).
+pub(crate) fn cp_reflink(source: &Utf8Path, destination: &Utf8Path, tree: bool) -> Result<()> {
+    let args: &[&str] = if tree {
+        copy_args(CopyMethod::Reflink)
+    } else {
+        &["--reflink=always"]
+    };
+    run_cp(args, source, destination)
 }
 
 fn run_cp(args: &[&str], source: &Utf8Path, destination: &Utf8Path) -> Result<()> {

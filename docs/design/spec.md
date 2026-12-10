@@ -101,10 +101,9 @@ Resources exist for exactly three reasons:
   agrees can share the derived tree through the install store (see
   *Installs*); instances whose identity differs never do. Build output a
   tool refills on its own (`target/`, `.next/cache`) is the same kind of
-  state with the rebuild left to the tool: a directory holding a
-  `CACHEDIR.TAG` is one with no declaration, a resource declares other
-  output `disposable`, with no hook at all, and an eviction drops either
-  (see *Stop, start, evict*).
+  state with the rebuild left to the tool: a resource declares it
+  `disposable`, with no hook at all, and an eviction drops it (see
+  *Stop, start, evict*).
 
 If something is just files that copy correctly, it is a tracker.
 
@@ -1508,28 +1507,20 @@ The first way tried, an install-shaped resource (`[identity]` on
 `target/` from its `prepare` on an `undo` across `Cargo.lock` or fill the
 install store with gigabytes of build output.
 
-A cache needs no declaration at all: an ignored directory holding a
-`CACHEDIR.TAG` (<https://bford.info/cachedir/>; Cargo writes one into
-`target/`, and backup tools already skip it) is dropped as if declared.
-It is found from the ignored directories `git ls-files --directory`
-lists, and their direct subdirectories, and is never walked. The tag is
-the tool's own promise that it checks the cache before trusting it, so a
-workspace `spawn` or `start` makes that lacks one a sibling instance has
-gets a copy-on-write clone of the most recently modified copy, in a
-process of its own after the command returns: one `clonefile(2)` on
-macOS, `cp --reflink=always` elsewhere, and nothing at all where the
-filesystem cannot clone (never a full copy, which is the disk this
-saves). The clone is made beside the workspace and moved in with a rename
-that refuses to replace anything, so a build sees the whole cache or
-none, and one that made the directory first keeps its own. On 14 Rust
-instances of this repository, `target/` was 121.5 GiB; seeding an 18 GB
-`target/` takes one second and about 40 MB, after a `spawn` that returned
-in 0.2 s. Declared `disposable` output is not
-seeded: a `dist/` from another branch is not checked by anything.
-`keep_caches = true` in `~/.newgit/config.toml` makes an eviction leave
-caches and `disposable` output in place beside the marker (listed in
-`.newgit/local/kept-caches`, so the directory still reads as evicted),
-a machine's choice of disk for a warm first build.
+A build cache, an ignored directory holding a `CACHEDIR.TAG`
+(<https://bford.info/cachedir/>, which Cargo writes into `target/`), is
+dropped with no declaration. The tag only means "don't back this up", so
+it is not trusted to mean "safe to copy elsewhere": a venv (`pyvenv.cfg`)
+is never cloned, and a tagged directory with a `.git` in its top levels
+is not a cache. The project never throws away its last copy: one no other
+workspace holds moves (a rename) into `.newgit/caches/`. `spawn` and
+`start` clone each missing cache from the freshest copy in the other
+workspaces or that store, copy-on-write (`clonefile(2)`, `cp
+--reflink=always`), under the instance's lock and before any `prepare` or
+autostart, so nothing sees half a cache. Nothing is copied where the
+filesystem cannot clone. On 14 Rust instances of this repository
+`target/` held 121.5 GiB; an 18 GB one clones in one second for about
+40 MB.
 
 It also refuses
 while a process other than itself has its working directory in the
@@ -1653,8 +1644,8 @@ progress, the stash, branches and tags only the workspace has, staged
 content the working tree has moved past, a Git repository nested in the
 workspace (a checkpoint records only the commit it has checked out, so its
 files go; `lost` says how many uncommitted changes and commits on no
-remote it had). Ignored paths a resource declares `disposable`, and caches, are
-listed as dropped, not lost.
+remote it had). Ignored paths a resource declares `disposable` are listed
+as dropped, not lost.
 
 A resource capture that fails (a `pg_dump` against a database that is
 down) does not refuse the removal when the resource's state is outside
