@@ -51,19 +51,18 @@ fn project(temp: &Utf8Path) -> (BranchManager, Utf8PathBuf) {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(newgit_core::config::WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
 
     let manager = BranchManager::open(MetadataStore::at(repo.clone())).expect("manager");
     manager
-        .create_tracker("generated-sdk", "public", Storage::Local, true)
+        .create_tracker("generated-sdk", "public", Storage::Local)
         .expect("create public tracker");
     manager
         .track_paths("generated-sdk", &[Utf8PathBuf::from("src/generated")])
         .expect("track");
     manager
-        .create_tracker("runtime-env", "user", Storage::Local, false)
+        .create_tracker("runtime-env", "user", Storage::Local)
         .expect("create user tracker");
     manager
         .track_paths("runtime-env", &[Utf8PathBuf::from(".env.local")])

@@ -82,7 +82,6 @@ fn setup(temp: &Utf8Path) -> Fixture {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
     Fixture {
@@ -238,7 +237,6 @@ fn history_from_before_newgit_never_blocks_a_push_to_a_fresh_remote() {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
     let fixture = Fixture {

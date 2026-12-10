@@ -69,7 +69,6 @@ impl BranchManager {
     /// changes, or changes under the mount, and when the instance does not
     /// bind the tracker or a tracker mounting it.
     pub fn pull_upstream(&self, instance: Option<&str>, tracker: &str) -> Result<UpstreamPull> {
-        self.require_migrated()?;
         let definition = self
             .carved
             .iter()

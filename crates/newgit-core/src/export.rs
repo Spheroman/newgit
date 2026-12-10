@@ -211,7 +211,6 @@ mod tests {
             name: name.to_owned(),
             audience: audience.to_owned(),
             storage: Storage::Local,
-            merge_with_source: false,
             paths: paths.iter().map(Utf8PathBuf::from).collect(),
             mount: Utf8PathBuf::from("."),
             follow: "main".to_owned(),

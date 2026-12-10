@@ -474,10 +474,9 @@ What it guarantees, and its limits:
 - A teammate on an older newgit sees ciphertext, and a capture of theirs
   would push plaintext.
 
-`merge_with_source` is written to every definition but nothing reads it
-yet. `newgit merge` merges trackers in Git, and trackers outside Git move only
-through `tracker merge`. [`trackers.md`](trackers.md) plans to replace it
-with `merge = "with-change" | "explicit"`.
+`newgit merge` merges trackers in Git, and trackers outside Git move only
+through `tracker merge`. [`trackers.md`](trackers.md) plans a per-tracker
+`merge = "with-change" | "explicit"` key for choosing otherwise.
 
 ---
 
@@ -1884,8 +1883,8 @@ checkpoint's warning. `status` shows the divergence:
 `` feature-a@1a2b3c4d (workspace on `try-x`) ``, and `checkpoints` marks each
 checkpoint taken off the branch with `` [on `try-x`] ``.
 
-A resource's restore is one of `none`, `command`, `recompute` (re-run an
-action, `prepare` by default, when the identity changed), or `external`.
+A resource's restore is one of `none`, `command`, or `recompute` (re-run an
+action, `prepare` by default, when the identity changed).
 `recompute` is correctness for path-dependent artifacts, not an
 optimization, and it fills from the install store when it can. A tree
 recomputed from its inputs holds nothing a dependent generated into it

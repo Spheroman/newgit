@@ -50,7 +50,6 @@ fn setup(temp: &Utf8Path) -> MetadataStore {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
     store
@@ -69,7 +68,7 @@ fn a_leading_dot_slash_does_not_get_a_tracker_path_into_git() {
     let store = setup(&temp);
     let root = store.paths().project_root.clone();
     let m = BranchManager::open(store).expect("manager");
-    m.create_tracker("runtime-env", "user", Storage::Local, false)
+    m.create_tracker("runtime-env", "user", Storage::Local)
         .expect("create tracker");
 
     // The guard, doing its job on the plain spelling.
@@ -156,7 +155,7 @@ fn a_tracked_path_is_stored_and_ignored_as_the_path_it_names() {
     let root = store.paths().project_root.clone();
     std::fs::write(root.join(".env.local"), "SECRET=1\n").expect("write env");
     let m = BranchManager::open(store).expect("manager");
-    m.create_tracker("runtime-env", "user", Storage::Local, false)
+    m.create_tracker("runtime-env", "user", Storage::Local)
         .expect("create tracker");
 
     let outcome = m
@@ -205,7 +204,6 @@ fn only_a_git_tracker_may_own_a_definition_and_nothing_else_in_newgit_opens() {
         "admin",
         "project-devs".to_owned(),
         Storage::Local,
-        false,
         vec![Utf8PathBuf::from(".newgit/trackers/web.toml")],
     )
     .expect_err("a tracker outside Git may not own a definition");

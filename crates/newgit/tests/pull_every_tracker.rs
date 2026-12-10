@@ -93,13 +93,12 @@ fn setup(temp: &Utf8Path) -> MetadataStore {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
     std::fs::write(repo.join(".env.local"), "A=1\n").expect("write env");
     let manager = BranchManager::open(store.clone()).expect("manager");
     manager
-        .create_tracker("env", "user", Storage::Local, false)
+        .create_tracker("env", "user", Storage::Local)
         .expect("create env");
     manager
         .track_paths("env", &[Utf8PathBuf::from(".env.local")])

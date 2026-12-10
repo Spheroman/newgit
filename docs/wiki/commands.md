@@ -117,7 +117,7 @@ tracker, it takes a path, read from where it runs: `t3code/repos` at the top
 of the project, `repos` inside `apps/t3code`, `..` to go up:
 
 - `newgit tracker create <name> [--audience <a>] [--storage <s>]
-  [--role <r>] [--merge-with-source]`
+  [--role <r>]`
 - `newgit tracker create <name> --from <tracker> [--role <r>] [--audience
   <a>]` — a fork of a tracker outside Git: its history starts at that
   tracker's `main` (nothing is copied), it claims the same paths and fills the
@@ -151,11 +151,6 @@ of the project, `repos` inside `apps/t3code`, `..` to go up:
   [instance] [--stash | --discard]` — a drop parks the resources the tracker
   brought: taken down by `suspend` (else `[cleanup]`), ports kept, and
   brought back on them by the next `use`; `remove` tears parked ones down
-- `newgit tracker migrate [--dry-run]` — move a project laid out before
-  mounts (a `project` tracker owning `.newgit`) onto roots and mounts.
-  Recomposes every branch and checkpoint first and moves nothing unless the
-  ids come out the same. A force push of tracker history, so run it once,
-  after upgrading
 - `newgit log <tracker> [instance] [-- <git log args>]` — one tracker's
   history: an instance's branch as of its last checkpoint, or the project
   root's

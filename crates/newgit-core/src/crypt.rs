@@ -300,13 +300,7 @@ pub fn usable_key(line: &str) -> Option<String> {
     age::ssh::Recipient::from_str(&key).ok().map(|_| key)
 }
 
-/// Where each login's public keys come from.
-pub trait KeySource: std::fmt::Debug + Send + Sync {
-    /// Every key published for `login`, one per line as published, usable
-    /// or not. An empty list is a login with no keys, not an error.
-    fn keys(&self, login: &str) -> Result<Vec<String>>;
-}
-
+/// Where each login's public keys come from:
 /// `https://github.com/<login>.keys`, or [`KEYS_URL_ENV`]'s base instead.
 #[derive(Debug)]
 pub struct PublishedKeys {
@@ -324,10 +318,10 @@ impl PublishedKeys {
                 .to_owned(),
         }
     }
-}
 
-impl KeySource for PublishedKeys {
-    fn keys(&self, login: &str) -> Result<Vec<String>> {
+    /// Every key published for `login`, one per line as published, usable
+    /// or not. An empty list is a login with no keys, not an error.
+    pub fn keys(&self, login: &str) -> Result<Vec<String>> {
         let failed = |message: String| NewgitError::Remote { status: 0, message };
         let text = if let Some(dir) = self.base.strip_prefix("file://") {
             let path = Utf8Path::new(dir).join(format!("{login}.keys"));

@@ -36,7 +36,6 @@ pub struct BranchInstance {
     #[serde(default)]
     pub created_source_branch: bool,
     pub workspace_path: Utf8PathBuf,
-    pub status: InstanceStatus,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trackers: BTreeMap<String, TrackerBinding>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -153,8 +152,8 @@ pub struct ResourceBinding {
     /// know whether it works before that day arrives. Sticky once true: a
     /// later failed restore does not unset it, because the question this
     /// answers is "has this ever completed", not "would it complete now".
-    /// Meaningless for a resource whose `[restore]` is `none` or `external`
-    /// — neither runs a command that can fail.
+    /// Meaningless for a resource whose `[restore]` is `none`, which runs no
+    /// command that can fail.
     #[serde(default)]
     pub restore_proven: bool,
     /// Why rendering this resource's `[[render]]` files failed at bind, when
@@ -241,12 +240,6 @@ pub struct TrackerBinding {
     pub content_rev: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum InstanceStatus {
-    Active,
-}
-
 impl BranchInstance {
     pub fn new(
         name: &str,
@@ -267,7 +260,6 @@ impl BranchInstance {
             base_rev: None,
             created_source_branch: false,
             workspace_path,
-            status: InstanceStatus::Active,
             trackers: BTreeMap::new(),
             resources: BTreeMap::new(),
             dropped: Default::default(),

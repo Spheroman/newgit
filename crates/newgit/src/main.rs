@@ -540,10 +540,6 @@ enum TrackerCommand {
         /// `project-devs`; for a fork, its upstream's, and never wider
         #[arg(long)]
         audience: Option<String>,
-        /// Write `merge_with_source = true`. Nothing reads it yet: `newgit
-        /// merge` merges every tracker the instance changed
-        #[arg(long)]
-        merge_with_source: bool,
         /// Where synced state lives: `local`, or `remote` (needs a `[remote]`
         /// in .newgit/config.toml). Default `local`; for a fork, its
         /// upstream's
@@ -669,22 +665,6 @@ enum TrackerCommand {
         /// gets it back)
         #[arg(long)]
         discard: bool,
-    },
-    /// Move a project laid out before mounts onto roots and mounts, once,
-    /// after upgrading
-    ///
-    /// A project laid out before mounts has a `project` tracker holding
-    /// `.newgit/`, `access` unmounted, and histories carved by date. This moves
-    /// it onto roots and mounts: `project` and `access` fold into root, whose history
-    /// becomes the view's history commit for commit, and `access` is carved
-    /// again at the tip of `main`, mounted at `.newgit/trackers`. Every
-    /// branch and checkpoint is recomposed in a fresh repository first, and
-    /// nothing moves unless each comes out with the same id
-    Migrate {
-        /// Do everything but move anything: say what would move, and run the
-        /// check
-        #[arg(long)]
-        dry_run: bool,
     },
 }
 
@@ -1619,8 +1599,8 @@ fn report_spawned_checkpoint(
         match (restored, bound) {
             (Some(restored), bound) => {
                 let verdict = if restored.ok { "ok" } else { "FAILED" };
-                // A restore that ran nothing — `none`, `external`, no
-                // `[restore]` — succeeds without bringing the resource up,
+                // A restore that ran nothing — `none`, no `[restore]` —
+                // succeeds without bringing the resource up,
                 // so it is still whatever the bind left it. Say what that
                 // was, or the line reads `ok` for a resource that is not.
                 let ready = outcome.branch.resources[name].status == ResourceStatus::Ready;
@@ -3052,7 +3032,6 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
         TrackerCommand::Create {
             name,
             audience,
-            merge_with_source,
             storage,
             role,
             git: false,
@@ -3094,7 +3073,6 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
                 audience.as_deref(),
                 storage,
                 role.as_deref(),
-                merge_with_source,
             )?;
             let upstream = tracker_path(&outcome.upstream);
             println!(
@@ -3148,7 +3126,6 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
         TrackerCommand::Create {
             name,
             audience,
-            merge_with_source,
             storage,
             role,
             git: false,
@@ -3162,7 +3139,6 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
                 &name,
                 &audience,
                 storage,
-                merge_with_source,
                 role.as_deref(),
             ) {
                 Ok(outcome) => outcome,
@@ -3550,15 +3526,6 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
                 files_label(report.files)
             );
             println!("  merge with: newgit tracker merge {tracker}");
-            Ok(())
-        }
-        TrackerCommand::Migrate { dry_run } => {
-            let context = context_here()?;
-            let manager = BranchManager::open(context.store)?;
-            let outcome = manager.migrate(dry_run)?;
-            for line in &outcome.lines {
-                println!("{line}");
-            }
             Ok(())
         }
         TrackerCommand::Merge { tracker, instance } => {
@@ -4597,7 +4564,7 @@ fn undo(instance: Option<String>, options: UndoOptions) -> Result<()> {
     for resource in &outcome.resources {
         let verdict = if resource.ok { "ok" } else { "FAILED" };
         // The verdict is on the restore action, and a restore that runs
-        // nothing (`none`, `external`, no `[restore]`) is always ok — it
+        // nothing (`none`, no `[restore]`) is always ok — it
         // does not bring a resource up. Under "Restored" a bare `ok` reads
         // as the resource being fine, so when it is not, say the status it
         // is left in, the one `newgit status` will show.

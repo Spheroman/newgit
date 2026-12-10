@@ -52,7 +52,6 @@ fn spawned(temp: &Utf8Path, resource: &str) -> BranchManager {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
 
@@ -65,7 +64,7 @@ fn spawned(temp: &Utf8Path, resource: &str) -> BranchManager {
     .expect("write resource");
 
     let m = BranchManager::open(store).expect("manager");
-    m.create_tracker("db-snapshots", "project-devs", Storage::Local, false)
+    m.create_tracker("db-snapshots", "project-devs", Storage::Local)
         .expect("create tracker");
     let m = BranchManager::open(m.store().clone()).expect("manager");
     m.spawn("feature", None).expect("spawn");

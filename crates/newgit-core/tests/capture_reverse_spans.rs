@@ -70,13 +70,12 @@ fn project(temp: &Utf8Path) -> BranchManager {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
     store.write_resource_file("web", WEB).expect("resource");
 
     let m = BranchManager::open(store).expect("manager");
-    m.create_tracker("env", "user", Storage::Local, false)
+    m.create_tracker("env", "user", Storage::Local)
         .expect("create tracker");
     m.track_paths("env", &[Utf8PathBuf::from(".env.local")])
         .expect("track");

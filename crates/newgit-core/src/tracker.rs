@@ -14,8 +14,6 @@ pub struct TrackerDefinition {
     pub name: String,
     pub audience: String,
     pub storage: Storage,
-    /// Whether a source merge should carry this tracker binding with it.
-    pub merge_with_source: bool,
     /// Workspace-relative paths this tracker claims, as [`normalize_path`]
     /// spells them: its claims (`paths` in the file, relative to its mount)
     /// joined onto its mount. May be empty for lanes that only receive
@@ -142,11 +140,6 @@ pub fn tracker_path(id: &str) -> String {
     id.replace(ID_SEPARATOR, "/")
 }
 
-/// The tracker that carried `.newgit/` before it folded into the root
-/// tracker (docs/design/trackers.md, *Migration*). Only `newgit tracker
-/// migrate` still knows it.
-pub const PROJECT_TRACKER: &str = "project";
-
 /// The tracker carrying `.newgit/trackers/`: which tracker owns which paths
 /// and who may read each. Its own tracker, mounted at `.newgit/trackers`, so
 /// that only the project's owner changes it, while anyone who merges may
@@ -169,8 +162,12 @@ pub enum Storage {
 pub struct TrackerDefinitionFile {
     audience: String,
     storage: Storage,
-    #[serde(default)]
-    merge_with_source: bool,
+    /// Every definition committed before it was deleted says
+    /// `merge_with_source`, which nothing ever read. History is not
+    /// rewritten, and compose and split read definitions out of it, so the
+    /// key is still accepted there and dropped; nothing writes it.
+    #[serde(default, rename = "merge_with_source", skip_serializing)]
+    _merge_with_source: Option<serde::de::IgnoredAny>,
     #[serde(default, skip_serializing_if = "is_default_mount")]
     mount: Option<Utf8PathBuf>,
     #[serde(default, skip_serializing_if = "is_default_follow")]
@@ -254,7 +251,6 @@ impl TrackerDefinition {
         name: &str,
         audience: String,
         storage: Storage,
-        merge_with_source: bool,
         paths: Vec<Utf8PathBuf>,
     ) -> Result<Self> {
         let paths: Vec<Utf8PathBuf> = paths.iter().map(|path| normalize_path(path)).collect();
@@ -262,7 +258,6 @@ impl TrackerDefinition {
             name: name.to_owned(),
             audience,
             storage,
-            merge_with_source,
             claims: paths.iter().map(ToString::to_string).collect(),
             paths,
             mount: Utf8PathBuf::from("."),
@@ -300,7 +295,6 @@ impl TrackerDefinition {
             name: name.to_owned(),
             audience,
             storage: Storage::Local,
-            merge_with_source: true,
             paths: vec![mount.clone()],
             mount,
             follow: "main".to_owned(),
@@ -394,7 +388,6 @@ impl TrackerDefinition {
             name: name.to_owned(),
             audience: file.audience,
             storage: file.storage,
-            merge_with_source: file.merge_with_source,
             paths,
             mount,
             follow: file.follow.unwrap_or_else(|| "main".to_owned()),
@@ -486,10 +479,9 @@ impl TrackerDefinition {
         // `.newgit` holds the project's own definitions: the root tracker
         // carries them, and `access` the tracker definitions among them.
         // Anyone else claiming part of it would split the definitions across
-        // trackers. (`project` is only ever read, by the migration.)
-        let is_project = (self.name == PROJECT_TRACKER
-            && self.paths == [Utf8PathBuf::from(".newgit")])
-            || (self.name == ACCESS_TRACKER && self.paths == [Utf8PathBuf::from(DEFINITIONS_DIR)]);
+        // trackers.
+        let is_access =
+            self.name == ACCESS_TRACKER && self.paths == [Utf8PathBuf::from(DEFINITIONS_DIR)];
         if self.follow.is_empty() || self.follow.starts_with('-') || self.follow.contains("..") {
             return Err(self.invalid(format!("follow `{}` is not a ref name", self.follow)));
         }
@@ -506,7 +498,7 @@ impl TrackerDefinition {
                     mount.as_str() != "." && !(self.git && mount.as_str() == DEFINITIONS_DIR)
                 }))
         {
-            if path.as_str() == "." || is_project {
+            if path.as_str() == "." || is_access {
                 continue;
             }
             if let Some(problem) = not_relative(path) {
@@ -578,14 +570,12 @@ impl TrackerDefinition {
         name: &str,
         audience: String,
         storage: Storage,
-        merge_with_source: bool,
         role: String,
     ) -> Result<Self> {
         let mut fork = self.clone();
         fork.name = name.to_owned();
         fork.audience = audience;
         fork.storage = storage;
-        fork.merge_with_source = merge_with_source;
         fork.maintainers = None;
         fork.role = Some(role);
         fork.priority = self.priority.min(0) - 1;
@@ -633,7 +623,7 @@ impl TrackerDefinition {
         TrackerDefinitionFile {
             audience: self.audience.clone(),
             storage: self.storage,
-            merge_with_source: self.merge_with_source,
+            _merge_with_source: None,
             mount: (self.mount.as_str() != ".").then(|| self.mount.clone()),
             follow: (self.follow != "main").then(|| self.follow.clone()),
             paths: self.claims.clone(),
@@ -659,7 +649,6 @@ impl TrackerDefinition {
             name: ROOT_TRACKER.to_owned(),
             audience: "project-devs".to_owned(),
             storage: Storage::Local,
-            merge_with_source: true,
             paths: vec![Utf8PathBuf::from(".")],
             mount: Utf8PathBuf::from("."),
             follow: "main".to_owned(),
@@ -696,7 +685,6 @@ impl TrackerDefinition {
             name: ACCESS_TRACKER.to_owned(),
             audience: "project-devs".to_owned(),
             storage: Storage::Local,
-            merge_with_source: true,
             paths: vec![Utf8PathBuf::from(DEFINITIONS_DIR)],
             mount: Utf8PathBuf::from(DEFINITIONS_DIR),
             follow: "main".to_owned(),
@@ -1458,7 +1446,6 @@ mod tests {
             name: name.to_owned(),
             audience: "project-devs".to_owned(),
             storage: Storage::Local,
-            merge_with_source: false,
             paths: paths.iter().map(Utf8PathBuf::from).collect(),
             mount: Utf8PathBuf::from("."),
             follow: "main".to_owned(),
@@ -1528,7 +1515,6 @@ mod tests {
             "sneaky",
             "project-devs".to_owned(),
             Storage::Local,
-            false,
             vec![Utf8PathBuf::from(".newgit")],
         )
         .expect_err("`.newgit` is the root tracker's");
@@ -1573,7 +1559,6 @@ mod tests {
             "runtime-env",
             "project-devs".to_owned(),
             Storage::Local,
-            false,
             vec![Utf8PathBuf::from("../.env")],
         )
         .expect_err("a tracker path outside the workspace is invalid");
@@ -1584,9 +1569,22 @@ mod tests {
         );
     }
 
-    /// `merge_with_source` decides whether a lane's bound state travels with
-    /// a real source merge. Misspelled, it defaults to false and the tracker
-    /// quietly stops making that trip.
+    /// Every definition in history before it was deleted carries
+    /// `merge_with_source`, and compose reads definitions out of history.
+    #[test]
+    fn a_definition_from_history_with_merge_with_source_still_loads() {
+        let definition = TrackerDefinition::from_text(
+            "env",
+            Utf8Path::new(".newgit/trackers/env.toml"),
+            "audience = \"user\"\nstorage = \"local\"\nmerge_with_source = true\npaths = [\".env\"]\n",
+        )
+        .expect("loads");
+        let written = toml::to_string_pretty(&definition.to_file()).expect("serializes");
+        assert!(!written.contains("merge_with_source"), "{written}");
+    }
+
+    /// A misspelled key that has a default would otherwise be dropped, and
+    /// the tracker would quietly act on the default instead.
     #[test]
     fn a_misspelled_key_is_rejected_rather_than_ignored() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -1604,9 +1602,6 @@ merge_with_sauce = true
             .expect_err("a key newgit does not understand is an error");
         let message = error.to_string() + &format!("{error:?}");
         assert!(message.contains("merge_with_sauce"), "names the bad key");
-        assert!(
-            message.contains("merge_with_source"),
-            "names the valid keys"
-        );
+        assert!(message.contains("audience"), "names the valid keys");
     }
 }

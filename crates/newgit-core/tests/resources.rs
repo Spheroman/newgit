@@ -41,7 +41,6 @@ fn setup(temp: &Utf8Path) -> MetadataStore {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
     store
@@ -782,7 +781,7 @@ command = "true"
 
     // Definition-building commands run, and creating the tracker resolves it.
     manager
-        .create_tracker("runtime-env", "user", Storage::Local, false)
+        .create_tracker("runtime-env", "user", Storage::Local)
         .expect("create tracker against an incomplete graph");
     manager
         .track_paths("runtime-env", &[Utf8PathBuf::from("packages/db/.env")])

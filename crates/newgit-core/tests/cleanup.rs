@@ -38,7 +38,6 @@ fn setup(temp: &Utf8Path) -> MetadataStore {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(newgit_core::config::WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
     store
@@ -586,7 +585,7 @@ fn pruning_never_drops_a_rev_a_checkpoint_still_points_at() {
     let store = setup(&temp);
     let manager = manager_at(&store);
     manager
-        .create_tracker("runtime-env", "user", Storage::Local, false)
+        .create_tracker("runtime-env", "user", Storage::Local)
         .expect("create tracker");
     manager
         .track_paths("runtime-env", &[Utf8PathBuf::from(".env.local")])
@@ -685,7 +684,7 @@ fn snapshot_roots_separate_bindings_from_checkpoint_pins() {
     let store = setup(&temp);
     let manager = manager_at(&store);
     manager
-        .create_tracker("env", "user", Storage::Local, false)
+        .create_tracker("env", "user", Storage::Local)
         .expect("create tracker");
     manager
         .track_paths("env", &[Utf8PathBuf::from(".env.local")])
@@ -722,7 +721,7 @@ fn purging_an_archived_instance_releases_what_its_checkpoints_pinned() {
     let store = setup(&temp);
     let manager = manager_at(&store);
     manager
-        .create_tracker("env", "user", Storage::Local, false)
+        .create_tracker("env", "user", Storage::Local)
         .expect("create tracker");
     manager
         .track_paths("env", &[Utf8PathBuf::from(".env.local")])
@@ -826,7 +825,7 @@ fn remove_purge_drops_the_instance_history_in_one_step() {
     let store = setup(&temp);
     let manager = manager_at(&store);
     manager
-        .create_tracker("env", "user", Storage::Local, false)
+        .create_tracker("env", "user", Storage::Local)
         .expect("create tracker");
     manager
         .track_paths("env", &[Utf8PathBuf::from(".env.local")])

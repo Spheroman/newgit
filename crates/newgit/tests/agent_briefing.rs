@@ -90,7 +90,6 @@ fn status_names_the_log_of_a_failed_prepare() {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.0.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
     std::fs::write(

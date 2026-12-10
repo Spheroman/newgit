@@ -132,7 +132,7 @@ fn a_remote_tracker_needs_somewhere_to_sync() {
     let (_guard, temp) = tempdir();
     let manager = BranchManager::open(store_with(&temp, "")).expect("manager");
     let error = manager
-        .create_tracker("jack-env", "user:jack", Storage::Remote, false)
+        .create_tracker("jack-env", "user:jack", Storage::Remote)
         .expect_err("no [remote]");
     let message = error.to_string();
     assert!(message.contains("no [remote]"), "{message}");
@@ -141,7 +141,7 @@ fn a_remote_tracker_needs_somewhere_to_sync() {
         "names the way out: {message}"
     );
     manager
-        .create_tracker("jack-env", "user:jack", Storage::Local, false)
+        .create_tracker("jack-env", "user:jack", Storage::Local)
         .expect("local is fine");
 
     let (_guard, temp) = tempdir();
@@ -151,6 +151,6 @@ fn a_remote_tracker_needs_somewhere_to_sync() {
     ))
     .expect("manager");
     manager
-        .create_tracker("jack-env", "user:jack", Storage::Remote, false)
+        .create_tracker("jack-env", "user:jack", Storage::Remote)
         .expect("a configured remote accepts it");
 }

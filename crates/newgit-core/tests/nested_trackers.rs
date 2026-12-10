@@ -1002,12 +1002,7 @@ fn every_way_of_naming_a_tracker_refuses_a_name_that_cannot_be_an_id() {
             )
             .expect_err("import");
         manager(&store)
-            .create_tracker(
-                bad,
-                "project-devs",
-                newgit_core::tracker::Storage::Local,
-                false,
-            )
+            .create_tracker(bad, "project-devs", newgit_core::tracker::Storage::Local)
             .expect_err("create");
     }
     // Written by hand: skipped, so it cannot share a child's refs.

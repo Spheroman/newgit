@@ -50,7 +50,6 @@ impl BranchManager {
         trackers: &[String],
         mode: PullMode,
     ) -> Result<PullWalk> {
-        self.require_migrated()?;
         let (slug, workspace, base) = self.pull_base(instance)?;
         let (_, index) = self.base_pins(&base)?;
         for tracker in trackers {

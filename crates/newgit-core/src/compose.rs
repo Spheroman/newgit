@@ -1769,11 +1769,10 @@ impl<'a> Splitter<'a> {
             self.mapped.insert(view.to_owned(), root.clone());
             return Ok(Some(root));
         }
-        if (self
+        if self
             .root_history
             .as_ref()
             .is_some_and(|history| history.contains(view))
-            || self.made_before_mounts(view)?)
             && !defines_mounts_in(self.objects, view)?
         {
             self.mapped.insert(view.to_owned(), view.to_owned());
@@ -1842,25 +1841,6 @@ impl<'a> Splitter<'a> {
             }
         }
         Ok(true)
-    }
-
-    /// A view commit from before roots and mounts — `project` holds
-    /// `.newgit/`, or `access` is not mounted — pins nothing, so it is its
-    /// own root commit: the migration's "root's history is the view's
-    /// history, commit for commit", for commits it did not see (work still
-    /// in a workspace).
-    fn made_before_mounts(&mut self, view: &str) -> Result<bool> {
-        let commit = self.objects.commit(view)?;
-        let project = format!("{DEFINITIONS_DIR}/{}.toml", crate::tracker::PROJECT_TRACKER);
-        if self.objects.entry_at(&commit.tree, &project)?.is_some() {
-            return Ok(true);
-        }
-        let access = format!("{DEFINITIONS_DIR}/{}.toml", crate::tracker::ACCESS_TRACKER);
-        if let Some(entry) = self.objects.entry_at(&commit.tree, &access)? {
-            let text = read_blob_text(self.objects, &entry.id)?;
-            return Ok(mount_in(&text).as_deref() == Some("."));
-        }
-        Ok(false)
     }
 
     fn view_tree_of(&mut self, commit: &str) -> Result<String> {

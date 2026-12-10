@@ -60,7 +60,6 @@ fn definitions() -> Vec<TrackerDefinition> {
         "env",
         "user".to_owned(),
         Storage::Local,
-        false,
         vec![Utf8PathBuf::from(".env")],
     )
     .expect("definition");

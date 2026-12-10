@@ -53,7 +53,6 @@ fn setup() -> (TempDir, Utf8PathBuf, MetadataStore) {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
     (TempDir(temp), repo, store)
@@ -214,7 +213,7 @@ DB_URL = "postgres://x"
     );
     std::fs::write(
         store.paths().trackers.join("notes.toml"),
-        "audience = \"user\"\nstorage = \"local\"\nmerge_with_source = false\npaths = []\nresources = [\"ghost\"]\n",
+        "audience = \"user\"\nstorage = \"local\"\npaths = []\nresources = [\"ghost\"]\n",
     )
     .expect("tracker");
 

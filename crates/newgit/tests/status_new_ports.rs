@@ -63,7 +63,6 @@ fn a_port_declared_after_spawn_is_named_until_rebind_claims_it() {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
     let definition = store.paths().resources.join("stack.toml");

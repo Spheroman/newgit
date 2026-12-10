@@ -19,8 +19,8 @@ filename, never from a key inside the file.
 Every key below is the complete list for its table: a key newgit does not
 recognize is an error naming the file, the key, and what was expected, never
 a line quietly skipped. A misspelled `ownership` would otherwise decide what
-`newgit remove` may delete, and a misspelled `merge_with_source` would decide
-whether a lane travels with a merge — both by defaulting, silently.
+`newgit remove` may delete, and a misspelled `git` would keep a tracker out
+of Git — both by defaulting, silently.
 
 ```
 .newgit/                 root's, except trackers/
@@ -377,8 +377,7 @@ commit in the tracker that mounts it first). No tracker's `main` moves until
 the commits root pins of a mounted tracker, and its history the first time
 something needs it, once; `newgit clone --full` fetches every history up
 front. How sensitive a tracker's content is has nothing to do with this; that
-is its `audience`. A project laid out before mounts (a `project` tracker
-owning `.newgit`) is moved onto them by `newgit tracker migrate`.
+is its `audience`.
 
 A tracker carved inside the mount of another tracker in Git is that
 tracker's *child*. `newgit tracker create repos --git --path
@@ -420,7 +419,6 @@ resources = ["staging-tunnel"]
 | --- | --- | --- | --- | --- |
 | `audience` | string | yes | — | who may read it. `public`, `project-devs`, `user` (each user gets their own copy), or `user:<login>`. Only `public` ships in an `export --to` without an explicit `--include`. Where a tracker in Git ships to a remote is `export`'s to say, never its audience's. |
 | `storage` | string | yes | — | `local` or `remote` — where synced state lives. `remote` needs a `[remote]` in `config.toml`; checkpoint sync then pushes the tracker there. |
-| `merge_with_source` | bool | no | `false` | meant to say whether a source merge carries this tracker's state with it. Accepted and stored, but nothing reads it yet: `newgit merge` merges every tracker the instance changed. |
 | `mount` | string | no | `.` | where the tracker's own root sits inside the parent that defines it (`apps/electron`). `.` is an overlay beside the parent's files. A tracker in Git may be mounted at `.newgit/trackers`, beside `access`, to govern the definitions it claims (see `maintainers`); no other mount may reach into `.git` or `.newgit`. A tracker outside Git may have a mount too; it is never pinned. |
 | `follow` | string | no | `main` | the ref of the tracker's own history that `newgit pull <tracker>` (or `newgit pull`, for every one) brings in. Trackers outside Git ignore it. |
 | `paths` | array of strings | no | `[]` | its claims, relative to the mount, normalized first (`./.env.local` is `.env.local`). `!` excludes (`[".", "!dist/"]`): an excluded path is owned by the longest other claim that reaches it, or by nothing. Must not be absolute, contain `..`, or reach into `.git` or `.newgit` in any case (`.GIT` too). `.` must be a tracker's only claim. May be empty for a tracker that only receives resource deposits (`into_tracker`) or only brings `resources`: such a tracker has nothing in the workspace, so `tracker drop` (and `tracker use` swapping it out of its role) skips the capture, and `tracker list` shows it after the ownership tree with what deposits into it and what it brings. |
@@ -1312,16 +1310,15 @@ What `newgit undo` does with that record.
 
 | key | type | required | default | meaning |
 | --- | --- | --- | --- | --- |
-| `mode` | string | yes | — | `none`, `command`, `recompute`, or `external`. |
+| `mode` | string | yes | — | `none`, `command`, or `recompute`. |
 | `command` | string | required for `command` | — | re-establishes the state; `{{state_ref}}` is the checkpointed handle, or the path of a deposited snapshot. |
 | `action` | string | no | `prepare` | `recompute` only: the action to re-run. Must exist. |
 
 | mode | what an undo does | typical use |
 | --- | --- | --- |
-| `none` | nothing | state that does not need rewinding |
+| `none` | nothing | state that does not need rewinding, or that another system owns (an undo does not rewind it) |
 | `command` | runs `command` | restore a dump |
 | `recompute` | re-runs an action, unless `[identity]` has not moved | reinstall from the restored lockfile |
-| `external` | nothing, deliberately | another system owns it; an undo does not rewind it |
 
 **A checkpoint and a restore have to agree.** They are two halves of one
 mechanism — one records a state ref, the other consumes it — so what cannot
@@ -1332,7 +1329,7 @@ are relying on:
 | --- | --- |
 | `{{state_ref}}` in a `[restore]` or `[cleanup]` command under `mode = "hash"` | a content hash identifies *inputs*. `restore-from hash:0fa284b468` is not a no-op, it is a wrong argument. Rebuild from those inputs with `recompute`, or drop the placeholder. |
 | the same under `mode = "none"`, or with no `[checkpoint]` at all | nothing records a ref, so the placeholder can never resolve. |
-| `external` + `recompute` | `recompute` does not ignore the handle, it re-runs `prepare` — which for an external resource mints a *second* instance and orphans the one the handle names. Use `command`, which receives it, or `external`. |
+| `external` + `recompute` | `recompute` does not ignore the handle, it re-runs `prepare` — which for an external resource mints a *second* instance and orphans the one the handle names. Use `command`, which receives it, or `none`. |
 
 The first two rules are about the placeholder, not the mode: a restore command
 that never asks for a state ref is an ordinary rebuild whatever the checkpoint
@@ -1461,7 +1458,7 @@ database unless the command made one.
 day it is written; `[restore]` runs the day it is needed. A `command` or
 `recompute` restore that has never completed successfully on this branch
 instance gets `— restore never exercised` on its `newgit checkpoint` line;
-`none` and `external` run nothing, so there is nothing to prove. A real
+`none` runs nothing, so there is nothing to prove. A real
 `undo` — not a `recompute` skip, which never touches the command — is what
 clears it, and it stays cleared even if a later restore fails: the claim is
 "has this ever completed", not "would it complete right now".
@@ -2665,7 +2662,6 @@ Written by `newgit init`.
 | `project.name` | string | yes | the repository directory name | used in the default workspace root. |
 | `project.source` | string | yes | detected | `git`, or `jj` for a jj repository colocated with Git. newgit drives source through Git either way, and refuses a jj repository with no `.git`. |
 | `workspace.root` | string | no | `~/.newgit/workspaces/<name>-<hash>/` | where workspaces are materialized. `~` expands. Omitted from the generated file so a committed config never bakes in one user's absolute paths. |
-| `workspace.materializer` | string | no | real directories | reserved; every workspace is a full clone. |
 | `remote.url` | string | yes, in `[remote]` | — | the newgit remote, e.g. `https://newgit.dev`. Must be `https://`, except `http://localhost` and `http://127.0.0.1` for a local `wrangler dev`. Written by `newgit remote add`. |
 | `remote.project` | string | yes, to link | — | the project on the remote, `<owner>/<name>`. Without it the project is not linked: newgit acts as if there were no `[remote]`. Written by `newgit remote add`. |
 

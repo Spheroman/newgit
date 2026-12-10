@@ -1,7 +1,7 @@
 //! An undo puts back what a checkpoint holds; it does not bring a resource
-//! up. A restore that runs nothing — `[restore] mode = "none"` or
-//! `"external"`, or no `[restore]` at all — leaves its resource exactly as
-//! it found it, and the binding record has to say the same. Recording
+//! up. A restore that runs nothing — `[restore] mode = "none"`, after any
+//! checkpoint, or no `[restore]` at all — leaves its resource exactly as it
+//! found it, and the binding record has to say the same. Recording
 //! `ready` because nothing failed turned a resource whose `prepare` failed,
 //! or never ran because a dependency blocked it, into one that `status`,
 //! readiness and every later blocked-dependency check took to be up.
@@ -45,7 +45,6 @@ fn setup(temp: &Utf8Path) -> MetadataStore {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
     store
@@ -88,13 +87,13 @@ const RESTORE_NONE: &str = r#"
 [restore]
 mode = "none"
 "#;
-const RESTORE_EXTERNAL: &str = r#"
+const EXTERNAL_RESTORE_NONE: &str = r#"
 [checkpoint]
 mode = "external"
 state_ref = "preview-{{branch.slug}}"
 
 [restore]
-mode = "external"
+mode = "none"
 "#;
 
 /// Bound to a resource that never comes up: its own `prepare` would
@@ -138,17 +137,14 @@ fn a_restore_that_runs_nothing_leaves_a_failed_prepare_failed() {
     write_resource(&store, "restore-none", &never_prepares(RESTORE_NONE));
     write_resource(
         &store,
-        "restore-external",
-        &never_prepares(RESTORE_EXTERNAL),
+        "external-none",
+        &never_prepares(EXTERNAL_RESTORE_NONE),
     );
     let m = manager(store);
     let spawned = m.spawn("feature-a", None).expect("spawn");
     let mut failed = spawned.failed_resources();
     failed.sort_unstable();
-    assert_eq!(
-        failed,
-        vec!["no-restore", "restore-external", "restore-none"]
-    );
+    assert_eq!(failed, vec!["external-none", "no-restore", "restore-none"]);
     m.checkpoint("feature-a", None).expect("checkpoint");
 
     let undo = m.undo("feature-a", &UndoOptions::default()).expect("undo");
@@ -166,7 +162,7 @@ fn a_restore_that_runs_nothing_leaves_a_failed_prepare_failed() {
         undo.warnings
     );
 
-    for name in ["no-restore", "restore-none", "restore-external"] {
+    for name in ["no-restore", "restore-none", "external-none"] {
         assert_eq!(
             status_of(&m, "feature-a", name),
             ResourceStatus::Failed,

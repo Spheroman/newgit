@@ -67,7 +67,6 @@ fn setup(temp: &Utf8Path) -> MetadataStore {
     let mut config = store.load_config().expect("config");
     config.workspace = Some(WorkspaceSection {
         root: Some(temp.join("workspaces")),
-        materializer: None,
     });
     store.write_config(&config).expect("write config");
     store
@@ -192,7 +191,6 @@ paths = ["src"]
 // longer than the old hardcoded width of 9.
 const LONG_AUDIENCE_TRACKER: &str = r#"audience = "project-devs"
 storage = "remote"
-merge_with_source = true
 paths = ["notes"]
 "#;
 
