@@ -126,6 +126,12 @@ pub struct BranchManager {
     /// Each audience's recipients as read from the remote and GitHub in
     /// this process, so a command reads them once.
     audiences: Mutex<BTreeMap<String, encryption::Audience>>,
+    /// Each audience whose read failed in this process, and why; and, under
+    /// [`encryption::UNREACHABLE`], a failure to reach the remote or GitHub
+    /// at all, which every audience would meet again. Answered from here
+    /// for the rest of the command, so a black-holed network costs one
+    /// timeout per command, not one per tracker.
+    audience_failures: Mutex<BTreeMap<String, encryption::Failed>>,
     /// Why a tracker's rev could not be encrypted again to its audience in
     /// this command, by tracker: said when the sync then refuses it.
     reseal_failures: Mutex<BTreeMap<String, String>>,
@@ -1957,6 +1963,7 @@ impl BranchManager {
             locks: Mutex::new(BTreeMap::new()),
             keys: crate::crypt::PublishedKeys::from_env(),
             audiences: Mutex::new(BTreeMap::new()),
+            audience_failures: Mutex::new(BTreeMap::new()),
             reseal_failures: Mutex::new(BTreeMap::new()),
             unsealed: Mutex::new(BTreeMap::new()),
             unsent: Mutex::new(BTreeMap::new()),
@@ -4989,7 +4996,9 @@ impl BranchManager {
                 Some(&auth),
             )
             .map_err(|error| error.to_string())?;
-            if let Some(theirs) = theirs.filter(|theirs| lane.has_rev(theirs)) {
+            // Noted only when it is here now (`note_remote_has` checks):
+            // the remote named it, and the fetch brought it.
+            if let Some(theirs) = theirs {
                 self.note_remote_has(&definition.name, &theirs);
             }
             return match lane.main() {
@@ -17871,7 +17880,13 @@ impl BranchManager {
 
     fn lane(&self, tracker: &str) -> TrackerRepo {
         let paths = self.store.paths();
+        let deposit_only = self
+            .trackers
+            .iter()
+            .find(|definition| definition.name == tracker)
+            .is_some_and(|definition| !definition.git && definition.paths.is_empty());
         TrackerRepo::new(&paths.tracker_store, &paths.tracker_checkouts, tracker)
+            .deposit_only(deposit_only)
     }
 
     fn require_workspace(&self, branch: &BranchInstance) -> Result<()> {

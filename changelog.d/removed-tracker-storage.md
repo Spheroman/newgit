@@ -35,8 +35,15 @@
   tracker commits in a project with no remote, a resource's deposit
   included: turning the tracker `public`, or committing the files with
   Git, waits for `newgit tracker allow-plaintext`, so private content is
-  never made public without it. Spawning such a checkpoint elsewhere says
-  the author's checkpoint did not sync that tracker.
+  never made public without it. A deposit-only tracker's files are held
+  under it, as `.newgit/deposits/<tracker>/<file>`, never as workspace
+  paths; `newgit tracker allow-plaintext .newgit/deposits/<tracker>`
+  releases them. Spawning such a checkpoint elsewhere says the author's
+  checkpoint did not sync that tracker.
+
+  If you used `storage = "local"` for a private tracker before this
+  release, run `newgit tracker allow-plaintext` deliberately before ever
+  making it public; its old captures are not held.
 
   Whatever leads to a push of a non-`public` tracker's content, one check
   right before it lists every commit the push would send and refuses the

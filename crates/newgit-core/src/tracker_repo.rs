@@ -96,6 +96,10 @@ pub struct TrackerRepo {
     tracker: String,
     /// Reads sealed blobs back (see [`crate::crypt`]).
     reader: Reader,
+    /// A deposit-only tracker's (one that owns no workspace paths, filled
+    /// by a resource's `into_tracker`): its files are not workspace paths,
+    /// so they are held under the tracker ([`Self::held_key`]).
+    deposit_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,6 +156,29 @@ impl TrackerRepo {
             checkouts: checkouts.join(tracker),
             tracker: tracker.to_owned(),
             reader: Reader::for_store(git_dir),
+            deposit_only: false,
+        }
+    }
+
+    /// This lane is a deposit-only tracker's ([`Self::held_key`]).
+    #[must_use]
+    pub fn deposit_only(mut self, deposit_only: bool) -> Self {
+        self.deposit_only = deposit_only;
+        self
+    }
+
+    /// What a file of this lane is held as ([`held_sealed`]): its workspace
+    /// path, or, for a deposit-only tracker, whose files are named after
+    /// whatever a resource wrote (a `README.md` as likely as anything),
+    /// `.newgit/deposits/<tracker>/<file>`, under `.newgit`, which newgit
+    /// owns, so it never collides with a workspace file.
+    /// `newgit tracker allow-plaintext .newgit/deposits/<tracker>` releases
+    /// them all.
+    pub fn held_key(&self, path: &str) -> String {
+        if self.deposit_only {
+            format!("{DEPOSITS_HELD}/{}/{path}", self.tracker)
+        } else {
+            path.to_owned()
         }
     }
 
@@ -270,8 +297,9 @@ impl TrackerRepo {
     }
 
     /// Every path the commits of `rev` a remote with everything behind
-    /// `known` lacks add or change: where a send of a tracker stored in
-    /// plaintext puts content. One `git log`, no blob read.
+    /// `known` lacks add or change, as held ([`Self::held_key`]): where a
+    /// send of a tracker stored in plaintext puts content. One `git log`,
+    /// no blob read.
     pub fn unsent_paths(&self, rev: &str, known: &[String]) -> Result<Vec<String>> {
         let revs = self.unsent_revs(rev, known)?;
         let log = git_stdin(
@@ -295,7 +323,7 @@ impl TrackerRepo {
             .map(|path| path.trim_start_matches('\n'))
             .filter(|path| !path.is_empty() && *path != RECIPIENTS_PATH)
             .collect();
-        Ok(paths.into_iter().map(ToOwned::to_owned).collect())
+        Ok(paths.into_iter().map(|path| self.held_key(path)).collect())
     }
 
     /// What sending `rev` to a remote that already has every commit behind
@@ -1197,10 +1225,11 @@ impl TrackerRepo {
         // Recorded before anything names the commit: a failure here leaves
         // no pin and no branch moved, only an unreferenced commit.
         if at.seal.is_some() || at.private {
-            note_held_sealed(
-                &self.git_dir,
-                files.iter().map(|(relative, _)| relative.as_str()),
-            )?;
+            let held: Vec<String> = files
+                .iter()
+                .map(|(relative, _)| self.held_key(relative.as_str()))
+                .collect();
+            note_held_sealed(&self.git_dir, held.iter().map(String::as_str))?;
         }
         let rev = short(&commit);
         git(&self.git_dir, &["update-ref", &self.pin_ref(&rev), &commit])?;
@@ -1399,7 +1428,8 @@ impl TrackerRepo {
             out.push((file.clone(), mode.clone(), bytes));
         }
         // Its plaintext is about to be on this machine, at these paths.
-        note_held_sealed(&self.git_dir, files.iter().map(String::as_str))?;
+        let held: Vec<String> = files.iter().map(|file| self.held_key(file)).collect();
+        note_held_sealed(&self.git_dir, held.iter().map(String::as_str))?;
         Ok(Planned::Sealed(out))
     }
 
@@ -1820,6 +1850,9 @@ pub fn fold_path(path: &str) -> String {
 
 /// Every workspace path this machine holds back from being stored
 /// unencrypted, as first recorded; compared case-folded ([`fold_path`]).
+/// Where a deposit-only tracker's files are held ([`TrackerRepo::held_key`]).
+pub const DEPOSITS_HELD: &str = ".newgit/deposits";
+
 #[derive(Debug, Clone, Default)]
 pub struct HeldSealed {
     paths: std::collections::BTreeSet<String>,

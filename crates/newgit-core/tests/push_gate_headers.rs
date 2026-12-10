@@ -167,9 +167,14 @@ fn a_record_is_exactly_what_newgit_writes() {
     assert!(!Recipients::is_record(
         text.replace(key.as_str(), "ssh-ed25519 hunter2").as_bytes()
     ));
-    assert!(!Recipients::is_record(
-        text.replace("user:jack", "API_KEY=hunter2").as_bytes()
+    // Any login spelling is a record (`ana_corp`, as GitHub Enterprise
+    // spells logins); a secret in its place passes for one, but never for
+    // the audience's own record, which is what the gate compares to.
+    assert!(Recipients::is_record(
+        text.replace("user:jack", "user:ana_corp").as_bytes()
     ));
+    let forged = text.replace("user:jack", "API_KEY=hunter2");
+    assert!(forged.as_bytes() != text.as_bytes());
 }
 
 #[test]

@@ -60,6 +60,52 @@ pub struct Reencrypted {
     pub error: Option<String>,
 }
 
+/// The key [`BranchManager::audience_failures`] keeps a failure to reach the
+/// remote or GitHub at all under: no audience is spelled this way.
+pub(super) const UNREACHABLE: &str = "\0unreachable";
+
+/// A failed audience read, kept to answer again with the same error.
+#[derive(Debug)]
+pub(super) enum Failed {
+    Remote { status: u16, message: String },
+    WrongIdentity(String),
+    Encryption(String),
+    Other(String),
+}
+
+impl Failed {
+    fn of(error: &NewgitError) -> Self {
+        match error {
+            NewgitError::Remote { status, message } => Self::Remote {
+                status: *status,
+                message: message.clone(),
+            },
+            NewgitError::WrongIdentity { message, .. } => Self::WrongIdentity(message.clone()),
+            NewgitError::Encryption { message, .. } => Self::Encryption(message.clone()),
+            other => Self::Other(other.to_string()),
+        }
+    }
+
+    /// The same error again, for `tracker`.
+    fn again(&self, tracker: &str) -> NewgitError {
+        match self {
+            Self::Remote { status, message } => NewgitError::Remote {
+                status: *status,
+                message: message.clone(),
+            },
+            Self::WrongIdentity(message) => NewgitError::WrongIdentity {
+                tracker: tracker.to_owned(),
+                message: message.clone(),
+            },
+            Self::Encryption(message) => NewgitError::Encryption {
+                tracker: tracker.to_owned(),
+                message: message.clone(),
+            },
+            Self::Other(message) => NewgitError::Unsupported(message.clone()),
+        }
+    }
+}
+
 /// Why a tracker's content could not be encrypted in this command.
 #[derive(Debug, Clone)]
 pub(super) struct Unsealed {
@@ -180,7 +226,11 @@ impl BranchManager {
             .cloned();
         let audience = match memo {
             Some(audience) => audience,
-            None => match self.read_audience(definition, branch) {
+            None => match self
+                .failed_audience(definition)
+                .map_or_else(|| self.read_audience(definition, branch), Err)
+                .inspect_err(|error| self.remember_failed_audience(definition, error))
+            {
                 Ok(audience) => {
                     self.audiences
                         .lock()
@@ -213,6 +263,34 @@ impl BranchManager {
             )));
         }
         Ok(audience)
+    }
+
+    /// Why reading `definition`'s audience failed earlier in this command,
+    /// as the same error, if it did ([`BranchManager::audience_failures`]).
+    fn failed_audience(&self, definition: &TrackerDefinition) -> Option<NewgitError> {
+        let failures = self
+            .audience_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        failures
+            .get(&definition.audience)
+            .or_else(|| failures.get(UNREACHABLE))
+            .map(|failed| failed.again(&definition.name))
+    }
+
+    fn remember_failed_audience(&self, definition: &TrackerDefinition, error: &NewgitError) {
+        let failed = Failed::of(error);
+        // Not reaching the remote or GitHub at all (no HTTP status) is
+        // every audience's failure, not only this one's.
+        let key = match error {
+            NewgitError::Remote { status: 0, .. } => UNREACHABLE,
+            _ => definition.audience.as_str(),
+        };
+        self.audience_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(key.to_owned())
+            .or_insert(failed);
     }
 
     /// [`Self::audience_of`] from the remote and GitHub, remembered here.

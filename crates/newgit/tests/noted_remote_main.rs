@@ -82,3 +82,65 @@ fn a_spawn_never_notes_a_main_the_remote_does_not_have() {
         wrong.join("\n")
     );
 }
+
+/// When the remote does have a per-user `main`, the spawn that fetched it
+/// notes it as on the remote, so nothing sends it again. (The other half of
+/// the test above: without it, never noting anything would pass too.)
+#[test]
+fn a_spawn_notes_the_main_the_remote_has() {
+    let (_guard, temp) = tempdir();
+    let fixture = setup(&temp);
+    fixture.ok(
+        &fixture.store,
+        &["tracker", "create", "mine", "--audience", "user"],
+    );
+    fixture.ok(&fixture.store, &["tracker", "track", "mine", ".env.mine"]);
+    git(&fixture.store, &["add", "-A"]);
+    git(&fixture.store, &["commit", "-q", "-m", "mine"]);
+    fixture.ok(&fixture.store, &["merge", "main"]);
+    fixture.ok(&fixture.store, &["spawn", "feature-a"]);
+    let a = workspace_of(&fixture, "feature-a");
+    std::fs::write(a.join(".env.mine"), "API_KEY=fine\n").expect("write");
+    fixture.ok(&a, &["checkpoint"]);
+    fixture.ok(&a, &["tracker", "merge", "mine"]);
+    // The merge's `main` rides this checkpoint's sync.
+    fixture.ok(&a, &["checkpoint"]);
+    let theirs = git(
+        &fixture.remote.repo("jack.store.t.mine.jack"),
+        &["rev-parse", "refs/trackers/mine/main"],
+    );
+    let theirs = theirs.trim().to_owned();
+
+    // Forget every note of `has`, so only the spawn can make one.
+    let store = fixture.store.join(".newgit/local/trackers.git");
+    for line in git(
+        &store,
+        &["for-each-ref", "--format=%(refname)", "refs/newgit"],
+    )
+    .lines()
+    {
+        if line.contains("/has/mine/") {
+            git(&store, &["update-ref", "-d", line]);
+        }
+    }
+    only_on_the_remote(&fixture, "feature-a");
+    let spawned = fixture.newgit(
+        &fixture.store,
+        &["spawn", "review", "--from-checkpoint", "feature-a/ckpt_002"],
+    );
+    assert!(spawned.status.success(), "{}", all(&spawned));
+    let noted = git(
+        &store,
+        &[
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            "refs/newgit",
+        ],
+    );
+    assert!(
+        noted
+            .lines()
+            .any(|line| line.starts_with(&theirs) && line.contains("/has/mine/")),
+        "the remote's `main` {theirs} is not noted:\n{noted}"
+    );
+}

@@ -676,7 +676,10 @@ putting it in a workspace decrypts, and the workspace always holds plaintext
   (as is anything a non-`public` tracker commits with no remote, a
   resource's deposit included), so turning the tracker `public` or
   committing the files with Git waits for `newgit tracker allow-plaintext`:
-  private content is never made public without it. Someone spawning that
+  private content is never made public without it. A deposit-only
+  tracker's files are held under it, as `.newgit/deposits/<tracker>/<file>`
+  (released with `newgit tracker allow-plaintext .newgit/deposits/<tracker>`),
+  never as workspace paths. Someone spawning that
   checkpoint is told the author's checkpoint did not sync the tracker. A per-user
   tracker's `tracker merge` works offline too; a shared tracker's `tracker
   merge` and `tracker pull` need the remote. A remote that says you are
