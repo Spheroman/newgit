@@ -8,7 +8,7 @@ use std::process::Command;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use newgit_core::compose;
-use newgit_core::tracker::{Storage, TrackerDefinition};
+use newgit_core::tracker::TrackerDefinition;
 
 fn git(dir: &Utf8Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -49,13 +49,8 @@ fn tempdir() -> (TempDir, Utf8PathBuf) {
 }
 
 fn definitions() -> Vec<TrackerDefinition> {
-    let mut env = TrackerDefinition::new(
-        "env",
-        "user".to_owned(),
-        Storage::Local,
-        vec![Utf8PathBuf::from(".env")],
-    )
-    .expect("definition");
+    let mut env = TrackerDefinition::new("env", "user".to_owned(), vec![Utf8PathBuf::from(".env")])
+        .expect("definition");
     env.git = false;
     vec![TrackerDefinition::root(), env]
 }

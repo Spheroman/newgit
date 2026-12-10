@@ -18,7 +18,7 @@ use newgit_core::SourceSubstrate;
 use newgit_core::config::WorkspaceSection;
 use newgit_core::manager::BranchManager;
 use newgit_core::store::MetadataStore;
-use newgit_core::tracker::{Storage, TrackerDefinition, collect_owned_files};
+use newgit_core::tracker::{TrackerDefinition, collect_owned_files};
 
 fn git(dir: &Utf8Path, args: &[&str]) {
     let output = Command::new("git")
@@ -68,7 +68,7 @@ fn a_leading_dot_slash_does_not_get_a_tracker_path_into_git() {
     let store = setup(&temp);
     let root = store.paths().project_root.clone();
     let m = BranchManager::open(store).expect("manager");
-    m.create_tracker("runtime-env", "user", Storage::Local)
+    m.create_tracker("runtime-env", "user")
         .expect("create tracker");
 
     // The guard, doing its job on the plain spelling.
@@ -114,7 +114,6 @@ fn an_admin_tracker_may_own_another_trackers_definition() {
     std::fs::write(
         trackers.join("web.toml"),
         r#"audience = "project-devs"
-storage = "local"
 git = true
 paths = ["apps/web"]
 "#,
@@ -128,7 +127,6 @@ paths = ["apps/web"]
     std::fs::write(
         trackers.join("admin.toml"),
         r#"audience = "project-devs"
-storage = "local"
 git = true
 maintainers = "owner"
 paths = [".newgit/trackers/web.toml"]
@@ -155,7 +153,7 @@ fn a_tracked_path_is_stored_and_ignored_as_the_path_it_names() {
     let root = store.paths().project_root.clone();
     std::fs::write(root.join(".env.local"), "SECRET=1\n").expect("write env");
     let m = BranchManager::open(store).expect("manager");
-    m.create_tracker("runtime-env", "user", Storage::Local)
+    m.create_tracker("runtime-env", "user")
         .expect("create tracker");
 
     let outcome = m
@@ -203,7 +201,6 @@ fn only_a_git_tracker_may_own_a_definition_and_nothing_else_in_newgit_opens() {
     let error = TrackerDefinition::new(
         "admin",
         "project-devs".to_owned(),
-        Storage::Local,
         vec![Utf8PathBuf::from(".newgit/trackers/web.toml")],
     )
     .expect_err("a tracker outside Git may not own a definition");
@@ -257,7 +254,7 @@ fn no_tracker_may_own_accesss_definition_or_its_own() {
 
     for claim in ["access.toml", "web.toml"] {
         let text = format!(
-            "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\nmount = \".newgit/trackers\"\npaths = [\"{claim}\"]\n"
+            "audience = \"project-devs\"\ngit = true\nmount = \".newgit/trackers\"\npaths = [\"{claim}\"]\n"
         );
         let error = TrackerDefinition::from_text("web", camino::Utf8Path::new("web.toml"), &text)
             .expect_err(claim);
@@ -296,7 +293,7 @@ fn an_admin_tracker_mounted_beside_access_owns_the_definition_it_claims() {
     std::fs::write(
         root.join(".newgit/trackers/admin.toml"),
         // Not its own definition: that stays `access`'s (#228).
-        "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\nmount = \".newgit/trackers\"\npaths = [\"web.toml\"]\nmaintainers = \"owner\"\n",
+        "audience = \"project-devs\"\ngit = true\nmount = \".newgit/trackers\"\npaths = [\"web.toml\"]\nmaintainers = \"owner\"\n",
     )
     .expect("write admin");
     git(&root, &["add", "."]);

@@ -107,7 +107,7 @@ definition (`.newgit/trackers/root.toml`).
   request reaches root's `main` here through the webhook, and the wiki with
   it. Nothing else in either tracker is served. A change goes live with `newgit tracker merge site`, within
   a minute (the edge caches it), with no deploy. A shared tracker outside Git
-  stored on the remote (`storage = "remote"`) has its `main` there as the
+  (every one syncs to the remote) has its `main` there as the
   repo's branch `main`, as a tracker in Git does, and the site reads it.
   `newgit tracker merge` pushes it before moving `main` here, and fails
   whole if the push does, so merging such a tracker needs a login and the

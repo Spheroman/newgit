@@ -8,7 +8,6 @@ use newgit_core::installs::{CopyMethod, InstallReport};
 use newgit_core::manager::{ActionOutcome, BranchManager, SourceBranchPolicy};
 use newgit_core::store::MetadataStore;
 use newgit_core::supervisor::StopOutcome;
-use newgit_core::tracker::Storage;
 use newgit_core::{NewgitError, SourceSubstrate};
 
 fn git(dir: &Utf8Path, args: &[&str]) {
@@ -781,7 +780,7 @@ command = "true"
 
     // Definition-building commands run, and creating the tracker resolves it.
     manager
-        .create_tracker("runtime-env", "user", Storage::Local)
+        .create_tracker("runtime-env", "user")
         .expect("create tracker against an incomplete graph");
     manager
         .track_paths("runtime-env", &[Utf8PathBuf::from("packages/db/.env")])

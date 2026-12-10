@@ -23,13 +23,13 @@ fn a_git_claim_inside_a_mount_of_an_outside_git_file_is_refused(audience: &str) 
     let repo = store.paths().project_root.clone();
     std::fs::write(
         repo.join(".newgit/trackers/sec.toml"),
-        "audience = \"user\"\nstorage = \"local\"\nmount = \"apps/t3code\"\npaths = [\"secrets\"]\n",
+        "audience = \"user\"\nmount = \"apps/t3code\"\npaths = [\"secrets\"]\n",
     )
     .expect("write sec");
     std::fs::write(
         repo.join(".newgit/trackers/pub.toml"),
         format!(
-            "audience = \"{audience}\"\nstorage = \"local\"\ngit = true\npaths = [\"apps/t3code/secrets/pub.txt\"]\n"
+            "audience = \"{audience}\"\ngit = true\npaths = [\"apps/t3code/secrets/pub.txt\"]\n"
         ),
     )
     .expect("write pub");
@@ -94,7 +94,7 @@ fn tracker_list_says_a_git_claim_inside_a_mount_is_not_its() {
     let repo = store.paths().project_root.clone();
     std::fs::write(
         repo.join(".newgit/trackers/pub.toml"),
-        "audience = \"public\"\nstorage = \"local\"\ngit = true\npaths = [\"apps/t3code/pub.txt\", \"docs\"]\n",
+        "audience = \"public\"\ngit = true\npaths = [\"apps/t3code/pub.txt\", \"docs\"]\n",
     )
     .expect("write pub");
     git(&repo, &["add", "-A"]);

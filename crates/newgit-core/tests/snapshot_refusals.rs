@@ -79,12 +79,12 @@ fn root_pinning(temp: &Utf8Path, pin: &str) -> (Utf8PathBuf, String) {
     std::fs::write(dir.join("README.md"), "hello\n").expect("write");
     std::fs::write(
         dir.join(".newgit/trackers/root.toml"),
-        "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\npaths = [\".\"]\n",
+        "audience = \"project-devs\"\ngit = true\npaths = [\".\"]\n",
     )
     .expect("write");
     std::fs::write(
         dir.join(".newgit/trackers/child.toml"),
-        "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\nmount = \"child\"\npaths = [\".\"]\n",
+        "audience = \"project-devs\"\ngit = true\nmount = \"child\"\npaths = [\".\"]\n",
     )
     .expect("write");
     git(&dir, &["add", "-A"]);

@@ -84,7 +84,7 @@ fn a_personal_default_beats_priority_and_use_beats_both() {
         std::fs::write(
             store.join(format!(".newgit/trackers/{name}.toml")),
             format!(
-                "audience = \"user\"\nstorage = \"local\"\npaths = [\".env.db\"]\nrole = \"db\"\npriority = {priority}\n"
+                "audience = \"user\"\npaths = [\".env.db\"]\nrole = \"db\"\npriority = {priority}\n"
             ),
         )
         .expect("define");

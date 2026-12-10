@@ -63,27 +63,27 @@ fn project(temp: &Utf8Path) -> BranchManager {
     define(
         &store,
         "dev-db",
-        "audience = \"user\"\nstorage = \"local\"\npaths = [\".env.db\"]\nrole = \"db\"\npriority = 1\nresources = [\"pg\"]\n",
+        "audience = \"user\"\npaths = [\".env.db\"]\nrole = \"db\"\npriority = 1\nresources = [\"pg\"]\n",
     );
     define(
         &store,
         "staging-db",
-        "audience = \"user\"\nstorage = \"local\"\npaths = [\".env.db\"]\nrole = \"db\"\n",
+        "audience = \"user\"\npaths = [\".env.db\"]\nrole = \"db\"\n",
     );
     define(
         &store,
         "prod-db",
-        "audience = \"user\"\nstorage = \"local\"\npaths = [\".env.db\"]\nrole = \"db\"\npriority = -1\n",
+        "audience = \"user\"\npaths = [\".env.db\"]\nrole = \"db\"\npriority = -1\n",
     );
     define(
         &store,
         "api",
-        "audience = \"user\"\nstorage = \"local\"\npaths = [\".env.api\"]\nrequires = [\"db\"]\n",
+        "audience = \"user\"\npaths = [\".env.api\"]\nrequires = [\"db\"]\n",
     );
     define(
         &store,
         "extras",
-        "audience = \"user\"\nstorage = \"local\"\npaths = [\".env.extras\"]\npriority = -1\n",
+        "audience = \"user\"\npaths = [\".env.extras\"]\npriority = -1\n",
     );
     std::fs::write(
         store.paths().resources.join("pg.toml"),

@@ -43,14 +43,11 @@ fn who(name: &str, time: i64) -> Vec<(&'static str, String)> {
     ]
 }
 
-const ROOT_TOML: &str =
-    "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\npaths = [\".\"]\n";
-const ACCESS_TOML: &str = "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\nmount = \".newgit/trackers\"\npaths = [\".\"]\nmaintainers = \"owner\"\n";
+const ROOT_TOML: &str = "audience = \"project-devs\"\ngit = true\npaths = [\".\"]\n";
+const ACCESS_TOML: &str = "audience = \"project-devs\"\ngit = true\nmount = \".newgit/trackers\"\npaths = [\".\"]\nmaintainers = \"owner\"\n";
 
 fn mounted(mount: &str) -> String {
-    format!(
-        "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\nmount = \"{mount}\"\npaths = [\".\"]\n"
-    )
+    format!("audience = \"project-devs\"\ngit = true\nmount = \"{mount}\"\npaths = [\".\"]\n")
 }
 
 fn tempdir() -> (tempfile::TempDir, Utf8PathBuf) {
@@ -264,9 +261,7 @@ fn try_split_audience(repo: &Repo, tip: &str) -> Result<compose::SplitOutcome, S
 }
 
 fn public(mount: &str) -> String {
-    format!(
-        "audience = \"public\"\nstorage = \"local\"\ngit = true\nmount = \"{mount}\"\npaths = [\".\"]\n"
-    )
+    format!("audience = \"public\"\ngit = true\nmount = \"{mount}\"\npaths = [\".\"]\n")
 }
 
 /// Two branches that both changed root and a public `app`: their merge
@@ -475,7 +470,7 @@ fn a_tracker_mounted_at_the_root_loses_a_file_a_pull_deletes() {
             "+refs/heads/main:refs/trackers/kit/main",
         ],
     );
-    let kit = "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\npaths = [\"kit\"]\n";
+    let kit = "audience = \"project-devs\"\ngit = true\npaths = [\"kit\"]\n";
     let mounted_at = root_commit(
         &repo,
         &start,

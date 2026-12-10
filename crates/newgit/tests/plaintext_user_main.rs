@@ -21,15 +21,7 @@ const SECRET: &str = "NOTE=plaintext-before-encryption\n";
 fn plaintext_main(fixture: &Fixture) -> Utf8PathBuf {
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            "notes",
-            "--audience",
-            "user",
-            "--storage",
-            "remote",
-        ],
+        &["tracker", "create", "notes", "--audience", "user"],
     );
     fixture.ok(&fixture.store, &["tracker", "track", "notes", "NOTES.md"]);
     git(&fixture.store, &["add", "-A"]);

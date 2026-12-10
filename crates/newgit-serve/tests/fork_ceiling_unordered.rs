@@ -14,14 +14,12 @@ fn fact(text: &str) -> Facts {
 
 fn fork_of(upstream: &str, audience: &str) -> Facts {
     fact(&format!(
-        "audience = \"{audience}\"\nstorage = \"remote\"\nfrom = \"{upstream}\"\n"
+        "audience = \"{audience}\"\nfrom = \"{upstream}\"\n"
     ))
 }
 
 fn upstream(audience: &str) -> Facts {
-    fact(&format!(
-        "audience = \"{audience}\"\nstorage = \"remote\"\n"
-    ))
+    fact(&format!("audience = \"{audience}\"\n"))
 }
 
 #[test]

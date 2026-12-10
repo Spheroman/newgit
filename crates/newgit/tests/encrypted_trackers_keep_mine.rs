@@ -27,10 +27,7 @@ fn read(path: &Utf8Path) -> String {
 fn keep_mine_after_a_refused_merge_publishes_mine_on_top_of_theirs() {
     let (_guard, temp) = tempdir();
     let fixture = setup(&temp);
-    fixture.ok(
-        &fixture.store,
-        &["tracker", "create", "env", "--storage", "remote"],
-    );
+    fixture.ok(&fixture.store, &["tracker", "create", "env"]);
     fixture.ok(&fixture.store, &["tracker", "track", "env", ".env.shared"]);
     fixture.ok(&fixture.store, &["tracker", "track", "env", ".env.extra"]);
     git(&fixture.store, &["add", "-A"]);

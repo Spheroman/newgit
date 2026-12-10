@@ -23,10 +23,7 @@ fn all(output: &Output) -> String {
 /// `env` (project-devs, synced) owning `.env.shared`, and `feature-a` with
 /// the secret in it, checkpointed.
 fn checkpointed(fixture: &Fixture) -> Utf8PathBuf {
-    fixture.ok(
-        &fixture.store,
-        &["tracker", "create", "env", "--storage", "remote"],
-    );
+    fixture.ok(&fixture.store, &["tracker", "create", "env"]);
     fixture.ok(&fixture.store, &["tracker", "track", "env", ".env.shared"]);
     git(&fixture.store, &["add", "-A"]);
     git(&fixture.store, &["commit", "-q", "-m", "env"]);

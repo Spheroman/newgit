@@ -182,7 +182,6 @@ fn resource_list_columns_stay_aligned_when_a_profile_is_long() {
 }
 
 const SHORT_TRACKER: &str = r#"audience = "user"
-storage = "local"
 paths = ["src"]
 "#;
 
@@ -190,7 +189,6 @@ paths = ["src"]
 // bug is a hardcoded width on AUDIENCE itself. `project-devs` is already
 // longer than the old hardcoded width of 9.
 const LONG_AUDIENCE_TRACKER: &str = r#"audience = "project-devs"
-storage = "remote"
 paths = ["notes"]
 "#;
 
@@ -207,7 +205,6 @@ fn tracker_list_columns_stay_aligned_when_an_audience_is_long() {
     let header = lines[0];
     assert!(header.starts_with("NAME"), "unexpected header: {header:?}");
 
-    let storage_col = column_start(header, "STORAGE");
     let audience_col = column_start(header, "AUDIENCE");
     let paths_col = column_start(header, "PATHS");
 
@@ -220,14 +217,6 @@ fn tracker_list_columns_stay_aligned_when_an_audience_is_long() {
         .find(|line| line.trim_start().starts_with("z-long"))
         .expect("z-long row present");
 
-    assert_eq!(
-        &short_row[storage_col..storage_col + "local".len()],
-        "local"
-    );
-    assert_eq!(
-        &long_row[storage_col..storage_col + "remote".len()],
-        "remote"
-    );
     assert!(
         short_row[audience_col..].starts_with("user"),
         "AUDIENCE misaligned in row {short_row:?} (expected at column {audience_col})"
@@ -266,7 +255,6 @@ fn undo_and_later_spawns_report_deposit_only_trackers_by_name_not_a_zero_count()
         &store,
         "supabase-db",
         r#"audience = "user"
-storage = "local"
 paths = []
 "#,
     );

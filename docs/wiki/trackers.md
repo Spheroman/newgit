@@ -25,8 +25,9 @@ exclusions take it out of the running, and a path no reaching claim takes
 is owned by nothing. A tracker in Git that should own something inside
 another's mount is carved there, as its child.
 
-A tracker outside Git that syncs (`--storage remote`) and is not `public` is
-encrypted to its audience before anything leaves your machine: each file with
+A tracker outside Git syncs to the project's remote whenever there is one. If
+it is `public` it is sent as plaintext; otherwise it is encrypted to its
+audience before anything leaves your machine: each file with
 [age](https://age-encryption.org), to the SSH keys GitHub publishes for each
 member the remote lists (`https://github.com/<login>.keys`, `ssh-ed25519` or
 `ssh-rsa`). Your workspace holds plaintext, decrypted with

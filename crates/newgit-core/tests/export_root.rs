@@ -87,7 +87,7 @@ fn a_root_that_mounts_a_tracker_in_git_ships_what_inherits_its_export() {
         &[
             (
                 "apps/t3code/.newgit/trackers/ui.toml",
-                "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\nmount = \"ui\"\npaths = [\".\"]\nexport = \"inherit\"\n",
+                "audience = \"project-devs\"\ngit = true\nmount = \"ui\"\npaths = [\".\"]\nexport = \"inherit\"\n",
             ),
             ("apps/t3code/ui/button.ts", "b\n"),
         ],

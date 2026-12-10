@@ -118,7 +118,7 @@ fn a_file_owned_by_a_tracker_outside_git_is_refused() {
     let repo = remote.store.paths().project_root.clone();
     std::fs::write(
         repo.join(".newgit/trackers/env.toml"),
-        "audience = \"user\"\nstorage = \"local\"\npaths = [\".env\"]\n",
+        "audience = \"user\"\npaths = [\".env\"]\n",
     )
     .expect("write");
     git(&repo, &["add", "-A"]);

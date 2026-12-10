@@ -22,15 +22,7 @@ fn a_checkpoint_sends_only_the_trackers_that_changed() {
     let fixture = setup(&temp);
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            "runtime-env",
-            "--audience",
-            "user",
-            "--storage",
-            "remote",
-        ],
+        &["tracker", "create", "runtime-env", "--audience", "user"],
     );
     fixture.ok(
         &fixture.store,

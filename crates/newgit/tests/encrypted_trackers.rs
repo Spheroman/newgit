@@ -19,15 +19,7 @@ fn tracker_store(fixture: &Fixture) -> Utf8PathBuf {
 fn checkpointed(fixture: &Fixture, audience: &str) -> Utf8PathBuf {
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            "env",
-            "--storage",
-            "remote",
-            "--audience",
-            audience,
-        ],
+        &["tracker", "create", "env", "--audience", audience],
     );
     fixture.ok(&fixture.store, &["tracker", "track", "env", ".env.shared"]);
     fixture.ok(&fixture.store, &["spawn", "feature-a"]);
@@ -61,10 +53,7 @@ fn contains(haystack: &[u8], needle: &str) -> bool {
 fn the_remote_holds_ciphertext_and_who_it_is_for_while_the_workspace_holds_plaintext() {
     let (_guard, temp) = tempdir();
     let fixture = setup(&temp);
-    fixture.ok(
-        &fixture.store,
-        &["tracker", "create", "env", "--storage", "remote"],
-    );
+    fixture.ok(&fixture.store, &["tracker", "create", "env"]);
     fixture.ok(&fixture.store, &["tracker", "track", "env", ".env.shared"]);
     fixture.ok(&fixture.store, &["spawn", "feature-a"]);
     let workspace = workspace_of(&fixture, "feature-a");
@@ -224,10 +213,7 @@ fn nobody_in_the_audience_with_a_key_refuses_the_capture() {
     let (_guard, temp) = tempdir();
     let fixture = setup(&temp);
     std::fs::remove_dir_all(temp.join("published-keys")).expect("rm");
-    fixture.ok(
-        &fixture.store,
-        &["tracker", "create", "env", "--storage", "remote"],
-    );
+    fixture.ok(&fixture.store, &["tracker", "create", "env"]);
     fixture.ok(&fixture.store, &["tracker", "track", "env", ".env.shared"]);
     fixture.ok(&fixture.store, &["spawn", "feature-a"]);
     let workspace = workspace_of(&fixture, "feature-a");

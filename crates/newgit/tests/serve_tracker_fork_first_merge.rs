@@ -29,11 +29,7 @@ fn project(temp: &Utf8Path, home: &Utf8Path, server: &Server) -> Utf8PathBuf {
     git(home, &store, &["commit", "-q", "-m", "newgit"]);
     newgit(home, &store, &["remote", "add", "--url", &server.url]);
     git(home, &store, &["commit", "-q", "-am", "link"]);
-    newgit(
-        home,
-        &store,
-        &["tracker", "create", "local-db", "--storage", "remote"],
-    );
+    newgit(home, &store, &["tracker", "create", "local-db"]);
     newgit(home, &store, &["tracker", "track", "local-db", ".env.db"]);
     git(home, &store, &["add", "-A"]);
     git(home, &store, &["commit", "-q", "-m", "local-db"]);
@@ -172,15 +168,7 @@ fn a_fork_re_added_under_its_old_name_says_it_is_still_held_to_its_upstream() {
     newgit(
         &home,
         &store,
-        &[
-            "tracker",
-            "create",
-            "staging-db",
-            "--audience",
-            "public",
-            "--storage",
-            "remote",
-        ],
+        &["tracker", "create", "staging-db", "--audience", "public"],
     );
     newgit(
         &home,

@@ -1,6 +1,6 @@
 //! Encrypting trackers outside Git to their audience (#338).
 //!
-//! A tracker outside Git that syncs (`storage = "remote"`) and whose
+//! A tracker outside Git (which syncs whenever the project has a remote) whose
 //! audience is not `public` is encrypted on this machine, file by file, with
 //! [age], before anything leaves it. Each file is encrypted whole and stored
 //! as an ordinary blob in the tracker's history, so Git's object model is

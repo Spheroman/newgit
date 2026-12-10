@@ -39,7 +39,7 @@ fn any_blob_holds(repo: &Utf8Path, needle: &str) -> bool {
 fn trackers_outside_git_come_back_and_the_encrypted_one_stays_encrypted() {
     let (_guard, temp) = tempdir();
     let fixture = setup(&temp);
-    tracker(&fixture, &["create", "env", "--storage", "remote"]);
+    tracker(&fixture, &["create", "env"]);
     tracker(&fixture, &["track", "env", ".env.shared"]);
     tracker(&fixture, &["create", "scratch"]);
     tracker(&fixture, &["track", "scratch", "scratch"]);
@@ -124,7 +124,7 @@ fn a_bound_fork_comes_back_bound() {
 fn a_checkpoint_the_remote_did_not_take_is_still_restored_here() {
     let (_guard, temp) = tempdir();
     let fixture = setup(&temp);
-    tracker(&fixture, &["create", "env", "--storage", "remote"]);
+    tracker(&fixture, &["create", "env"]);
     tracker(&fixture, &["track", "env", ".env.shared"]);
     fixture.ok(&fixture.store, &["spawn", "a"]);
     let ws = workspace_of(&fixture, "a");

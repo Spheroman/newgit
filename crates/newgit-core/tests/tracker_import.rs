@@ -251,7 +251,7 @@ fn an_import_adding_a_file_a_tracker_outside_git_owns_is_refused() {
     // `t3-env` owns the `.env` under the mount, outside Git.
     std::fs::write(
         repo.join(".newgit/trackers/t3-env.toml"),
-        "audience = \"user\"\nstorage = \"local\"\nmount = \"apps/t3code\"\npaths = [\".env\"]\n",
+        "audience = \"user\"\nmount = \"apps/t3code\"\npaths = [\".env\"]\n",
     )
     .expect("write");
     git(&repo, &["add", "-A"]);

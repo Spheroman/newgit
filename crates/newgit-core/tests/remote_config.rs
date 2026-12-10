@@ -7,7 +7,6 @@ use camino::{Utf8Path, Utf8PathBuf};
 use newgit_core::SourceSubstrate;
 use newgit_core::manager::BranchManager;
 use newgit_core::store::MetadataStore;
-use newgit_core::tracker::Storage;
 
 fn git(dir: &Utf8Path, args: &[&str]) {
     let output = Command::new("git")
@@ -127,22 +126,15 @@ fn an_unknown_remote_key_is_an_error_not_ignored() {
     assert!(store.load_config().is_err());
 }
 
+/// A tracker outside Git syncs whenever the project has a remote, and stays
+/// on this machine until it has one: creating it needs neither.
 #[test]
-fn a_remote_tracker_needs_somewhere_to_sync() {
+fn a_tracker_outside_git_is_created_with_or_without_a_remote() {
     let (_guard, temp) = tempdir();
     let manager = BranchManager::open(store_with(&temp, "")).expect("manager");
-    let error = manager
-        .create_tracker("jack-env", "user:jack", Storage::Remote)
-        .expect_err("no [remote]");
-    let message = error.to_string();
-    assert!(message.contains("no [remote]"), "{message}");
-    assert!(
-        message.contains("--storage local"),
-        "names the way out: {message}"
-    );
     manager
-        .create_tracker("jack-env", "user:jack", Storage::Local)
-        .expect("local is fine");
+        .create_tracker("jack-env", "user:jack")
+        .expect("no remote is fine");
 
     let (_guard, temp) = tempdir();
     let manager = BranchManager::open(store_with(
@@ -151,6 +143,6 @@ fn a_remote_tracker_needs_somewhere_to_sync() {
     ))
     .expect("manager");
     manager
-        .create_tracker("jack-env", "user:jack", Storage::Remote)
+        .create_tracker("jack-env", "user:jack")
         .expect("a configured remote accepts it");
 }

@@ -11,7 +11,7 @@ use newgit_core::compose;
 use newgit_core::config::WorkspaceSection;
 use newgit_core::manager::BranchManager;
 use newgit_core::store::MetadataStore;
-use newgit_core::tracker::{Storage, TrackerDefinition};
+use newgit_core::tracker::TrackerDefinition;
 
 fn git_env(dir: &Utf8Path, args: &[&str], env: &[(&str, String)]) -> String {
     let output = Command::new("git")
@@ -250,14 +250,11 @@ fn a_secret_behind_a_merge_is_found() {
     );
 
     let manager = BranchManager::open(store).expect("manager");
-    manager
-        .create_tracker("env", "user", Storage::Local)
-        .expect("tracker");
+    manager.create_tracker("env", "user").expect("tracker");
     let mut all: Vec<TrackerDefinition> = vec![manager.root_tracker().clone()];
     let mut env = TrackerDefinition::new(
         "env",
         "user".to_owned(),
-        Storage::Local,
         vec![Utf8PathBuf::from(".env.local")],
     )
     .expect("definition");

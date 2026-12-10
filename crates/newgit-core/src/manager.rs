@@ -41,7 +41,7 @@ use crate::store::MetadataStore;
 use crate::supervisor::{ProcessState, StopOutcome, Supervisor, run_captured, run_foreground};
 use crate::templates::{instantiate, resource_template};
 use crate::tracker::{
-    DEFINITIONS_DIR, Storage, TrackerDefinition, collect_files, collect_owned_files, content_rev,
+    DEFINITIONS_DIR, TrackerDefinition, collect_files, collect_owned_files, content_rev,
     normalize_path, symlinked_parent, tracker_path,
 };
 use crate::tracker_repo::{
@@ -1797,7 +1797,6 @@ pub struct ForkTrackerOutcome {
     pub path: Utf8PathBuf,
     pub upstream: String,
     pub audience: String,
-    pub storage: Storage,
     pub role: String,
     /// The upstream had no role, and now fills this one too.
     pub upstream_role_added: bool,
@@ -4875,8 +4874,8 @@ impl BranchManager {
     }
 
     /// The repo [`Self::resolve_imported_tracker`] needs a read password for,
-    /// or `None` when it needs none: a tracker never synced, or one whose
-    /// checkpoint rev this machine has.
+    /// or `None` when it needs none: one whose checkpoint rev this machine
+    /// has. Every tracker outside Git syncs, so every other one needs one.
     fn imported_tracker_repo(
         &self,
         definition: &TrackerDefinition,
@@ -4884,9 +4883,6 @@ impl BranchManager {
         me: &str,
         checkpoint_rev: Option<&str>,
     ) -> Option<String> {
-        if definition.storage != Storage::Remote {
-            return None;
-        }
         if definition.audience != "user" {
             let rev = checkpoint_rev?;
             if self.lane(&definition.name).has_rev(rev) {
@@ -4907,16 +4903,6 @@ impl BranchManager {
         checkpoint_rev: Option<&str>,
     ) -> std::result::Result<Option<String>, String> {
         let lane = self.lane(&definition.name);
-        if definition.storage != Storage::Remote {
-            // Never synced: usable only if this machine already has it.
-            return match checkpoint_rev {
-                Some(rev) if lane.has_rev(rev) => Ok(Some(rev.to_owned())),
-                Some(_) => Err(
-                    "kept on the author's machine (`storage = \"local\"`), so not here".to_owned(),
-                ),
-                None => Ok(None),
-            };
-        }
         let lanes = format!("--git-dir={}", self.store.paths().tracker_store);
         crate::tracker_repo::ensure_store(&self.store.paths().tracker_store)
             .map_err(|error| error.to_string())?;
@@ -7261,7 +7247,7 @@ impl BranchManager {
                 .join(format!("{}.toml", companion.name));
             if !tracker_path.exists() {
                 trackers_created.push(
-                    self.create_tracker(companion.name, companion.audience, Storage::Local)?
+                    self.create_tracker(companion.name, companion.audience)?
                         .path,
                 );
             }
@@ -8752,13 +8738,8 @@ impl BranchManager {
         })
     }
 
-    pub fn create_tracker(
-        &self,
-        name: &str,
-        audience: &str,
-        storage: Storage,
-    ) -> Result<AddTrackerOutcome> {
-        self.create_tracker_in_role(name, audience, storage, None)
+    pub fn create_tracker(&self, name: &str, audience: &str) -> Result<AddTrackerOutcome> {
+        self.create_tracker_in_role(name, audience, None)
     }
 
     /// [`Self::create_tracker`], filling `role` when one is given.
@@ -8766,7 +8747,6 @@ impl BranchManager {
         &self,
         name: &str,
         audience: &str,
-        storage: Storage,
         role: Option<&str>,
     ) -> Result<AddTrackerOutcome> {
         validate_name(name)?;
@@ -8774,17 +8754,7 @@ impl BranchManager {
             return Err(NewgitError::InvalidName(name.to_owned()));
         }
         self.refuse_root(name, "it always exists")?;
-        // A remote tracker with nowhere to sync would behave exactly like a
-        // local one while claiming otherwise. Refuse it here, where the claim
-        // is made; definitions written by hand are not bricked on load.
-        if storage == Storage::Remote && self.config.remote.is_none() {
-            return Err(NewgitError::Unsupported(format!(
-                "tracker `{name}` would use `storage = \"remote\"`, but .newgit/config.toml has no \
-                 [remote] to sync it to; add one (`[remote] url = \"https://...\"`), or create \
-                 the tracker with `--storage local`"
-            )));
-        }
-        let definition = TrackerDefinition::new(name, audience.to_owned(), storage, Vec::new())?;
+        let definition = TrackerDefinition::new(name, audience.to_owned(), Vec::new())?;
         let definition = match role {
             Some(role) => definition.with_role(role)?,
             None => definition,
@@ -8804,7 +8774,7 @@ impl BranchManager {
     /// two refs at `upstream`'s `main`: nothing is copied.
     ///
     /// Its audience defaults to `upstream`'s and may be narrower, never
-    /// wider: refused, naming both. Its storage defaults to `upstream`'s.
+    /// wider: refused, naming both.
     /// With no role on `upstream`, `role` is required and is written to
     /// `upstream` as well, so the two are alternatives.
     pub fn fork_tracker(
@@ -8812,7 +8782,6 @@ impl BranchManager {
         name: &str,
         upstream: &str,
         audience: Option<&str>,
-        storage: Option<Storage>,
         role: Option<&str>,
     ) -> Result<ForkTrackerOutcome> {
         validate_name(name)?;
@@ -8849,13 +8818,6 @@ impl BranchManager {
                 from.audience, from.audience
             )));
         }
-        let storage = storage.unwrap_or(from.storage);
-        if storage == Storage::Remote && self.config.remote.is_none() {
-            return Err(NewgitError::Unsupported(format!(
-                "tracker `{name}` would use `storage = \"remote\"`, but .newgit/config.toml has \
-                 no [remote] to sync it to; add one, or fork with `--storage local`"
-            )));
-        }
         let role = match (role, from.role.as_deref()) {
             (Some(asked), Some(theirs)) if asked != theirs => {
                 return Err(NewgitError::Unsupported(format!(
@@ -8881,7 +8843,7 @@ impl BranchManager {
                  {shown}`, then `newgit tracker merge {shown}`)"
             )));
         }
-        let fork = from.fork_as(name, audience, storage, role.clone())?;
+        let fork = from.fork_as(name, audience, role.clone())?;
         let upstream_role_added = from.role.is_none();
         let upstream_updated = if upstream_role_added {
             Some(from.with_role(&role)?)
@@ -8913,7 +8875,6 @@ impl BranchManager {
             path,
             upstream: from.name.clone(),
             audience: fork.audience.clone(),
-            storage,
             role,
             upstream_role_added,
             priority: fork.priority,
@@ -15427,9 +15388,6 @@ impl BranchManager {
                 continue;
             };
             let definition = self.definition(&state.name)?;
-            if definition.storage != Storage::Remote {
-                continue;
-            }
             // Nothing in plaintext, and nothing to a stale audience (#338).
             self.refuse_plaintext(definition, rev)?;
             // A per-user `main` rides along. Merged while no remote was

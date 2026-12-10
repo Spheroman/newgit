@@ -13,7 +13,6 @@ use camino::{Utf8Path, Utf8PathBuf};
 use newgit_core::config::WorkspaceSection;
 use newgit_core::manager::{BranchManager, Uncommitted, UndoOptions};
 use newgit_core::store::MetadataStore;
-use newgit_core::tracker::Storage;
 use newgit_core::{NewgitError, SourceSubstrate};
 
 const ENV: &str = "DATABASE_URL=postgres://127.0.0.1:54322/app\nPORT=3000\nDEBUG=1\n";
@@ -269,8 +268,7 @@ fn capture_reverses_every_resources_values_in_a_shared_file() {
         &WEB.replace("ownership", "depends_on = [\"env\"]\nownership"),
     );
     let m = BranchManager::open(store).expect("manager");
-    m.create_tracker("env", "user", Storage::Local)
-        .expect("create tracker");
+    m.create_tracker("env", "user").expect("create tracker");
     m.track_paths("env", &[Utf8PathBuf::from(".env.local")])
         .expect("track");
     m.seed_tracker_from_store("env").expect("seed");
@@ -350,7 +348,7 @@ fn unbinding_one_resource_takes_only_its_values_out() {
     write_resource(&store, "web", WEB);
     std::fs::write(
         store.paths().trackers.join("web-env.toml"),
-        "audience = \"user\"\nstorage = \"local\"\npaths = [\".env.web\"]\nresources = [\"web\"]\n",
+        "audience = \"user\"\npaths = [\".env.web\"]\nresources = [\"web\"]\n",
     )
     .expect("tracker");
     let m = BranchManager::open(store).expect("manager");

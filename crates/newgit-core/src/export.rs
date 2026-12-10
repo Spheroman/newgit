@@ -204,13 +204,11 @@ mod tests {
     use camino::Utf8PathBuf;
 
     use super::*;
-    use crate::tracker::Storage;
 
     fn tracker(name: &str, audience: &str, paths: &[&str]) -> TrackerDefinition {
         TrackerDefinition {
             name: name.to_owned(),
             audience: audience.to_owned(),
-            storage: Storage::Local,
             paths: paths.iter().map(Utf8PathBuf::from).collect(),
             mount: Utf8PathBuf::from("."),
             follow: "main".to_owned(),

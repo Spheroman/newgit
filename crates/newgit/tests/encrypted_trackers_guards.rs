@@ -16,10 +16,7 @@ fn env_repo(fixture: &Fixture) -> Utf8PathBuf {
 /// `env` (project-devs, synced) owning `.env.shared`, and `feature-a` with
 /// a secret in it, checkpointed.
 fn checkpointed(fixture: &Fixture) -> Utf8PathBuf {
-    fixture.ok(
-        &fixture.store,
-        &["tracker", "create", "env", "--storage", "remote"],
-    );
+    fixture.ok(&fixture.store, &["tracker", "create", "env"]);
     fixture.ok(&fixture.store, &["tracker", "track", "env", ".env.shared"]);
     git(&fixture.store, &["add", "-A"]);
     git(&fixture.store, &["commit", "-q", "-m", "env"]);
@@ -134,15 +131,7 @@ fn a_public_tracker_never_encrypted_needs_no_confirmation() {
     let fixture = setup(&temp);
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            "site",
-            "--storage",
-            "remote",
-            "--audience",
-            "public",
-        ],
+        &["tracker", "create", "site", "--audience", "public"],
     );
     fixture.ok(&fixture.store, &["tracker", "track", "site", "index.html"]);
     git(&fixture.store, &["add", "-A"]);
@@ -165,15 +154,7 @@ fn a_remote_lying_about_who_you_are_is_refused() {
     publish_ssh_key(&temp, "eve", &temp.join("eve/.ssh/id_ed25519"));
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            "mine",
-            "--audience",
-            "user",
-            "--storage",
-            "remote",
-        ],
+        &["tracker", "create", "mine", "--audience", "user"],
     );
     fixture.ok(&fixture.store, &["tracker", "track", "mine", ".env.mine"]);
     git(&fixture.store, &["add", "-A"]);

@@ -123,7 +123,7 @@ fn setup(temp: &Utf8Path, trackers: &[(&str, &str)], resources: &[(&str, &str)])
             std::fs::write(
                 store.paths().trackers.join("inner.toml"),
                 format!(
-                    "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\n\
+                    "audience = \"project-devs\"\ngit = true\n\
                      mount = \"{path}\"\npaths = [\".\"]\n"
                 ),
             )

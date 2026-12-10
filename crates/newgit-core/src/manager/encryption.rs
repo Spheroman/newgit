@@ -38,7 +38,7 @@ use crate::crypt::{Recipient, Recipients};
 use crate::error::{NewgitError, Result};
 use crate::remote::{Acting, Scope, basic_auth_header};
 use crate::source::GitSource;
-use crate::tracker::{Storage, TrackerDefinition};
+use crate::tracker::TrackerDefinition;
 use crate::tracker_repo::Branch;
 
 /// `main` of one tracker, encrypted again to its audience as it is now.
@@ -388,9 +388,9 @@ impl BranchManager {
 
     /// Whether `definition`'s content leaves this machine unencrypted: a
     /// tracker in Git (committed and pushed as it is), or one outside Git
-    /// that syncs and is `public`.
+    /// that is `public` (every tracker outside Git syncs).
     fn stores_unencrypted(definition: &TrackerDefinition) -> bool {
-        definition.git || (definition.storage == Storage::Remote && definition.audience == "public")
+        !definition.encrypted_to_audience()
     }
 
     /// Refuse to put `paths` of `definition` anywhere unencrypted when this
@@ -879,11 +879,7 @@ impl BranchManager {
         acting: Acting<'_>,
     ) -> Result<Option<String>> {
         let lane = self.lane(&definition.name);
-        if definition.git
-            || definition.storage != Storage::Remote
-            || definition.audience == "user"
-            || self.remote.is_none()
-        {
+        if definition.git || definition.audience == "user" || self.remote.is_none() {
             return Ok(lane.main());
         }
         let Some(theirs) = self.fetch_remote_main(definition, acting)? else {
@@ -895,8 +891,8 @@ impl BranchManager {
         }
     }
 
-    /// Move the remote's `main` for a shared tracker whose synced state
-    /// lives there (`storage = "remote"`) to `rev`. A checkpoint's sync
+    /// Move the remote's `main` for a shared tracker outside Git (whose
+    /// synced state lives there) to `rev`. A checkpoint's sync
     /// pushes only such a tracker's pins and instance branches, never its
     /// `main`, so this is the one way that `main` moves.
     ///
@@ -922,7 +918,7 @@ impl BranchManager {
         rev: &str,
         acting: Acting<'_>,
     ) -> Result<Option<(String, Option<String>)>> {
-        if definition.storage != Storage::Remote || definition.audience == "user" {
+        if definition.git || definition.audience == "user" {
             return Ok(None);
         }
         let Some(link) = &self.remote else {

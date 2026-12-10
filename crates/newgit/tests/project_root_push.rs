@@ -254,7 +254,7 @@ fn a_refused_merge_fails_the_push_and_nothing_is_exported() {
     project.commit(
         &[(
             ".newgit/trackers/env.toml",
-            "audience = \"user\"\nstorage = \"local\"\npaths = [\".env\"]\n",
+            "audience = \"user\"\npaths = [\".env\"]\n",
         )],
         "env",
     );

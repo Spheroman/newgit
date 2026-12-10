@@ -9,9 +9,7 @@ include!("support/serve_merge_people.rs");
 
 /// What the client says loading `blog.toml` with `mount = "<mount>"`.
 fn client_refusal(mount: &str) -> String {
-    let text = format!(
-        "audience = \"public\"\nstorage = \"local\"\ngit = true\nmount = \"{mount}\"\npaths = [\".\"]\n"
-    );
+    let text = format!("audience = \"public\"\ngit = true\nmount = \"{mount}\"\npaths = [\".\"]\n");
     newgit_core::tracker::TrackerDefinition::from_text(
         "blog",
         camino::Utf8Path::new(".newgit/trackers/blog.toml"),

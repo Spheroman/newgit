@@ -84,11 +84,7 @@ fn a_fork_started_while_the_definitions_change_is_not_made() {
     git(&home, &store, &["commit", "-q", "-m", "newgit"]);
     newgit(&home, &store, &["remote", "add", "--url", &server.url]);
     git(&home, &store, &["commit", "-q", "-am", "link"]);
-    newgit(
-        &home,
-        &store,
-        &["tracker", "create", "local-db", "--storage", "remote"],
-    );
+    newgit(&home, &store, &["tracker", "create", "local-db"]);
     newgit(&home, &store, &["tracker", "track", "local-db", ".env.db"]);
     git(&home, &store, &["add", "-A"]);
     git(&home, &store, &["commit", "-q", "-m", "local-db"]);
@@ -144,11 +140,7 @@ fn a_fork_started_while_the_definitions_change_is_not_made() {
     }
 
     // Meanwhile the definitions change.
-    newgit(
-        &home,
-        &store,
-        &["tracker", "create", "other", "--storage", "remote"],
-    );
+    newgit(&home, &store, &["tracker", "create", "other"]);
     newgit(&home, &store, &["tracker", "track", "other", ".env.other"]);
     git(&home, &store, &["add", "-A"]);
     git(&home, &store, &["commit", "-q", "-m", "other"]);

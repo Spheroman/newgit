@@ -17,7 +17,7 @@ fn fact(text: &str) -> Facts {
 
 fn fork_of(upstream: &str, audience: &str) -> Facts {
     fact(&format!(
-        "audience = \"{audience}\"\nstorage = \"remote\"\nfrom = \"{upstream}\"\n"
+        "audience = \"{audience}\"\nfrom = \"{upstream}\"\n"
     ))
 }
 
@@ -29,7 +29,7 @@ fn a_long_chain_sorted_before_its_upstreams_is_held_all_the_way_down() {
     let mut facts = BTreeMap::new();
     facts.insert(
         "zz-upstream".to_owned(),
-        fact("audience = \"user:alice\"\nstorage = \"remote\"\n"),
+        fact("audience = \"user:alice\"\n"),
     );
     for n in 0..10 {
         let upstream = if n == 9 {
@@ -77,13 +77,10 @@ fn a_fork_of_an_undefined_upstream_is_not_defined_and_neither_are_its_forks() {
 #[test]
 fn dropping_from_leaves_the_fork_held_to_the_upstream_it_was_made_from() {
     let mut facts = BTreeMap::new();
-    facts.insert(
-        "local-db".to_owned(),
-        fact("audience = \"project-devs\"\nstorage = \"remote\"\n"),
-    );
+    facts.insert("local-db".to_owned(), fact("audience = \"project-devs\"\n"));
     // Its definition no longer says `from`, and says `public`; its repo was
     // made from `local-db`'s.
-    let mut fork = fact("audience = \"public\"\nstorage = \"remote\"\n");
+    let mut fork = fact("audience = \"public\"\n");
     fork.recorded_from = Some("local-db".into());
     facts.insert("staging-db".to_owned(), fork);
     cap_forks(&mut facts);
@@ -138,7 +135,7 @@ fn starting_a_fork_needs_a_reader_of_its_upstream_and_a_fork_within_it() {
         login: "eve".into(),
         member: false,
     };
-    let upstream = fact("audience = \"project-devs\"\nstorage = \"remote\"\n");
+    let upstream = fact("audience = \"project-devs\"\n");
     let fork = fork_of("local-db", "user:bob");
     assert!(may_start_fork(&project, "local-db", &fork, &upstream, &member).is_ok());
     let why = may_start_fork(&project, "local-db", &fork, &upstream, &stranger)

@@ -20,7 +20,6 @@ use camino::{Utf8Path, Utf8PathBuf};
 use newgit_core::config::WorkspaceSection;
 use newgit_core::manager::{BranchManager, UndoOptions};
 use newgit_core::store::MetadataStore;
-use newgit_core::tracker::Storage;
 use newgit_core::tracker_repo::TrackerRepo;
 use newgit_core::{NewgitError, SourceSubstrate};
 
@@ -97,7 +96,7 @@ fn setup_env_tracker(temp: &Utf8Path) -> MetadataStore {
     write_resource(&store, "supabase", ENV_RESOURCE);
 
     let m = BranchManager::open(store).expect("manager");
-    m.create_tracker("runtime-env", "user", Storage::Local)
+    m.create_tracker("runtime-env", "user")
         .expect("create tracker");
     m.track_paths("runtime-env", &[Utf8PathBuf::from(".env.local")])
         .expect("track");

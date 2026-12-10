@@ -53,13 +53,13 @@ fn each_tracker_path_is_judged_on_its_own() {
     // committed (`docs/`, a directory Git tracks a file under).
     std::fs::write(
         store.paths().trackers.join("mixed.toml"),
-        "audience = \"project-devs\"\nstorage = \"local\"\n\
+        "audience = \"project-devs\"\n\
          paths = [\".env.local\", \"cache/\", \"docs/\"]\n",
     )
     .expect("write def");
     std::fs::write(
         store.paths().trackers.join("other.toml"),
-        "audience = \"project-devs\"\nstorage = \"local\"\npaths = [\"secrets/\", \"READ\"]\n",
+        "audience = \"project-devs\"\npaths = [\"secrets/\", \"READ\"]\n",
     )
     .expect("write def");
 

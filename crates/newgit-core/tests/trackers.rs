@@ -5,7 +5,6 @@ use newgit_core::cleanup::ArchivedCheckpoints;
 use newgit_core::config::WorkspaceSection;
 use newgit_core::manager::{BindOrigin, BranchManager, SourceBranchPolicy, UndoOptions};
 use newgit_core::store::MetadataStore;
-use newgit_core::tracker::Storage;
 use newgit_core::{NewgitError, SourceSubstrate};
 
 fn git(dir: &Utf8Path, args: &[&str]) {
@@ -61,9 +60,7 @@ fn tracker_create_and_track_write_definition_and_gitignore() {
     let repo = store.paths().project_root.clone();
     let m = manager(store);
 
-    let outcome = m
-        .create_tracker("runtime-env", "user", Storage::Local)
-        .expect("create");
+    let outcome = m.create_tracker("runtime-env", "user").expect("create");
     assert!(outcome.path.is_file());
     assert!(outcome.ignored_patterns.is_empty());
 
@@ -85,7 +82,7 @@ fn tracker_create_and_track_write_definition_and_gitignore() {
     );
     assert!(m.gitignore_warnings().is_empty());
 
-    let duplicate = m.create_tracker("runtime-env", "user", Storage::Local);
+    let duplicate = m.create_tracker("runtime-env", "user");
     assert!(matches!(duplicate, Err(NewgitError::AlreadyExists(_))));
 }
 
@@ -95,8 +92,7 @@ fn captured_lane_stays_branch_local_until_merged() {
     let store = setup(&temp);
     let repo = store.paths().project_root.clone();
     let m = manager(store);
-    m.create_tracker("runtime-env", "user", Storage::Local)
-        .expect("create");
+    m.create_tracker("runtime-env", "user").expect("create");
     m.track_paths("runtime-env", &[Utf8PathBuf::from(".env.local")])
         .expect("track");
 
@@ -144,8 +140,7 @@ fn capture_and_restore_roundtrip_with_safety_capture() {
     let store = setup(&temp);
     let repo = store.paths().project_root.clone();
     let m = manager(store);
-    m.create_tracker("runtime-env", "user", Storage::Local)
-        .expect("create");
+    m.create_tracker("runtime-env", "user").expect("create");
     m.track_paths("runtime-env", &[Utf8PathBuf::from(".env.local")])
         .expect("track");
     let m = manager(MetadataStore::at(repo));
@@ -199,7 +194,6 @@ fn merge_and_pull_flow_to_new_and_existing_instances() {
     std::fs::write(
         store.paths().trackers.join("shared-config.toml"),
         r#"audience = "project-devs"
-storage = "local"
 paths = ["config/shared.json"]
 "#,
     )
@@ -299,7 +293,7 @@ fn dual_tracked_paths_warn_loudly() {
     // README.md is committed; a tracker owning it is dual-tracked.
     std::fs::write(
         store.paths().trackers.join("readme.toml"),
-        "audience = \"project-devs\"\nstorage = \"local\"\npaths = [\"README.md\"]\n",
+        "audience = \"project-devs\"\npaths = [\"README.md\"]\n",
     )
     .expect("write def");
 
@@ -320,7 +314,7 @@ fn identical_claims_and_empty_pull_are_enforced() {
     for (name, path) in [("a", "src/generated"), ("b", "src/generated")] {
         std::fs::write(
             store.paths().trackers.join(format!("{name}.toml")),
-            format!("audience = \"project-devs\"\nstorage = \"local\"\npaths = [\"{path}\"]\n"),
+            format!("audience = \"project-devs\"\npaths = [\"{path}\"]\n"),
         )
         .expect("write def");
     }
@@ -347,8 +341,7 @@ fn a_binary_database_file_round_trips_through_a_plain_file_tracker() {
     let store = setup(&temp);
     let repo = store.paths().project_root.clone();
     let m = manager(store);
-    m.create_tracker("dev-db", "project-devs", Storage::Local)
-        .expect("create");
+    m.create_tracker("dev-db", "project-devs").expect("create");
     m.track_paths("dev-db", &[Utf8PathBuf::from("data/dev.sqlite")])
         .expect("track");
 
@@ -405,12 +398,10 @@ fn tracker_paths_are_ignored_in_a_workspace_before_gitignore_is_committed() {
     let store = setup(&temp);
     let repo = store.paths().project_root.clone();
     let m = manager(store);
-    m.create_tracker("runtime-env", "user", Storage::Local)
-        .expect("create");
+    m.create_tracker("runtime-env", "user").expect("create");
     m.track_paths("runtime-env", &[Utf8PathBuf::from(".env.local")])
         .expect("track");
-    m.create_tracker("generated-sdk", "public", Storage::Local)
-        .expect("create");
+    m.create_tracker("generated-sdk", "public").expect("create");
     m.track_paths("generated-sdk", &[Utf8PathBuf::from("src/generated")])
         .expect("track");
 
@@ -462,8 +453,7 @@ fn a_lane_seeded_from_the_store_repo_reaches_the_first_instance() {
     std::fs::write(repo.join(".env.local"), "API=local\n").expect("write");
 
     let m = manager(store);
-    m.create_tracker("runtime-env", "user", Storage::Local)
-        .expect("create");
+    m.create_tracker("runtime-env", "user").expect("create");
     let tracked = m
         .track_paths(
             "runtime-env",
@@ -518,8 +508,7 @@ fn seeding_reports_paths_that_are_not_on_disk() {
     let repo = store.paths().project_root.clone();
     let m = manager(store);
 
-    m.create_tracker("runtime-env", "user", Storage::Local)
-        .expect("create");
+    m.create_tracker("runtime-env", "user").expect("create");
     let tracked = m
         .track_paths(
             "runtime-env",
@@ -561,8 +550,7 @@ fn remove_tracker_names_the_valid_ones_when_asked_for_an_unknown_name() {
     let store = setup(&temp);
     let repo = store.paths().project_root.clone();
     let m = manager(store);
-    m.create_tracker("runtime-env", "user", Storage::Local)
-        .expect("create");
+    m.create_tracker("runtime-env", "user").expect("create");
 
     // Definitions load at `BranchManager::open`, like every CLI invocation.
     let m = manager(MetadataStore::at(repo));
@@ -577,8 +565,7 @@ fn remove_tracker_refuses_while_a_live_instance_is_bound() {
     let store = setup(&temp);
     let repo = store.paths().project_root.clone();
     let m = manager(store);
-    m.create_tracker("runtime-env", "user", Storage::Local)
-        .expect("create");
+    m.create_tracker("runtime-env", "user").expect("create");
     m.track_paths("runtime-env", &[Utf8PathBuf::from(".env.local")])
         .expect("track");
 
@@ -604,8 +591,7 @@ fn remove_tracker_reverses_the_definition_and_gitignore_and_leaves_snapshots_for
     let store = setup(&temp);
     let repo = store.paths().project_root.clone();
     let m = manager(store);
-    m.create_tracker("runtime-env", "user", Storage::Local)
-        .expect("create");
+    m.create_tracker("runtime-env", "user").expect("create");
     m.track_paths("runtime-env", &[Utf8PathBuf::from(".env.local")])
         .expect("track");
 

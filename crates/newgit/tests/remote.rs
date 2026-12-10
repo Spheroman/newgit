@@ -187,18 +187,10 @@ fn spawn_still_works_when_the_remote_is_unreachable() {
 fn a_checkpoint_syncs_changed_trackers_remote_trackers_and_then_the_record() {
     let (_guard, temp) = tempdir();
     let fixture = setup(&temp);
-    // One tracker synced to the remote, one kept on this machine.
+    // Two trackers outside Git: every one syncs when there is a remote.
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            "runtime-env",
-            "--audience",
-            "user",
-            "--storage",
-            "remote",
-        ],
+        &["tracker", "create", "runtime-env", "--audience", "user"],
     );
     fixture.ok(
         &fixture.store,
@@ -206,15 +198,7 @@ fn a_checkpoint_syncs_changed_trackers_remote_trackers_and_then_the_record() {
     );
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            "scratch",
-            "--audience",
-            "user",
-            "--storage",
-            "local",
-        ],
+        &["tracker", "create", "scratch", "--audience", "user"],
     );
     fixture.ok(
         &fixture.store,
@@ -236,23 +220,19 @@ fn a_checkpoint_syncs_changed_trackers_remote_trackers_and_then_the_record() {
     assert!(files.contains("wip.txt"), "{files}");
     assert!(!files.contains(".env.local") && !files.contains("notes.txt"));
 
-    // The remote tracker's rev is in jack's own repo for it; the local one is nowhere.
-    let lane = fixture.remote.repo("jack.store.t.runtime-env.jack");
-    let lane_refs = git(
-        &lane,
-        &["for-each-ref", "--format=%(refname)", "refs/trackers/"],
-    );
-    assert!(
-        lane_refs.contains("refs/trackers/runtime-env/pins/")
-            && lane_refs.contains("refs/trackers/runtime-env/instances/feature-a"),
-        "{lane_refs}"
-    );
-    assert!(
-        !temp
-            .join("artifacts/jack.store.t.scratch.jack.git")
-            .exists(),
-        "local trackers stay local"
-    );
+    // Each tracker's rev is in jack's own repo for it.
+    for tracker in ["runtime-env", "scratch"] {
+        let lane = fixture.remote.repo(&format!("jack.store.t.{tracker}.jack"));
+        let lane_refs = git(
+            &lane,
+            &["for-each-ref", "--format=%(refname)", "refs/trackers/"],
+        );
+        assert!(
+            lane_refs.contains(&format!("refs/trackers/{tracker}/pins/"))
+                && lane_refs.contains(&format!("refs/trackers/{tracker}/instances/feature-a")),
+            "{lane_refs}"
+        );
+    }
 
     // The record names the commits of each tracker in Git, and was written last.
     let state = fixture.remote.state.lock().expect("state");
@@ -546,15 +526,7 @@ fn a_teammate_spawns_a_checkpoint_running_with_their_own_keys() {
     newgit_as(
         &jack_home,
         &jack,
-        &[
-            "tracker",
-            "create",
-            "runtime-env",
-            "--audience",
-            "user",
-            "--storage",
-            "remote",
-        ],
+        &["tracker", "create", "runtime-env", "--audience", "user"],
     );
     newgit_as(
         &jack_home,
@@ -570,8 +542,6 @@ fn a_teammate_spawns_a_checkpoint_running_with_their_own_keys() {
             "db-snapshots",
             "--audience",
             "project-devs",
-            "--storage",
-            "remote",
         ],
     );
     std::fs::write(jack.join(".newgit/resources/db.toml"), DB_RESOURCE).expect("resource");
