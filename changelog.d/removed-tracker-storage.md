@@ -31,8 +31,10 @@
   is), it is captured unencrypted on this machine, as with no remote, and
   the checkpoint's sync leaves it out with a warning saying why. The first
   checkpoint that can encrypt it does, then sends it. Its paths are held
-  as if it had been encrypted: turning the tracker `public`, or committing
-  the files with Git, waits for `newgit tracker allow-plaintext`. Spawning
+  as if it had been encrypted, and so are those of a non-`public` tracker
+  captured in a project with no remote: turning the tracker `public`, or
+  committing the files with Git, waits for `newgit tracker
+  allow-plaintext`, so private content is never made public without it. Spawning
   such a checkpoint elsewhere says the author's checkpoint did not sync
   that tracker. Whatever leads to a push of a non-`public` tracker's
   content, one check right before it lists every commit the push would

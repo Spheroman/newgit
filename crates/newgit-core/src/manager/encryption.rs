@@ -375,7 +375,12 @@ impl BranchManager {
             self.refuse_releasing(definition, &paths)?;
             return Ok(None);
         }
+        // Private content kept here in plaintext, for want of a remote or
+        // of the means to encrypt it, is held as if encrypted: it never
+        // leaves unencrypted (the tracker turned `public`, or its files
+        // committed with Git) without `newgit tracker allow-plaintext`.
         if self.remote.is_none() {
+            self.hold_plaintext(definition, branch)?;
             return Ok(None);
         }
         // Who it is for cannot be said (nobody in it has a key, or the
@@ -394,20 +399,28 @@ impl BranchManager {
                     definition.name
                 );
                 self.note_unsealed(&definition.name, &error);
-                // Held as if encrypted, since that was the intent: the same
-                // paths may not later leave unencrypted (the tracker turned
-                // `public`, or the files committed with Git) without
-                // `newgit tracker allow-plaintext`.
-                let paths = self.owned_paths(definition, branch)?;
-                crate::tracker_repo::note_held_sealed(
-                    &self.store.paths().tracker_store,
-                    paths.iter().map(String::as_str),
-                )?;
+                self.hold_plaintext(definition, branch)?;
                 return Ok(None);
             }
         };
         self.announce(&definition.name, &audience);
         Ok(Some(audience.recipients))
+    }
+
+    /// Record the paths a capture of `definition` is about to keep in
+    /// plaintext as held ([`crate::tracker_repo::held_sealed`]), as an
+    /// encrypted capture's are: its audience is not `public`, so encrypted
+    /// was the intent.
+    fn hold_plaintext(
+        &self,
+        definition: &TrackerDefinition,
+        branch: Option<&BranchInstance>,
+    ) -> Result<()> {
+        let paths = self.owned_paths(definition, branch)?;
+        crate::tracker_repo::note_held_sealed(
+            &self.store.paths().tracker_store,
+            paths.iter().map(String::as_str),
+        )
     }
 
     /// The files `definition` owns in `branch`'s workspace (the project
