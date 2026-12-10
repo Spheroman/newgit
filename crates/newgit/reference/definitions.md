@@ -793,7 +793,7 @@ environment that has since changed (another resource's export, a port's
 | `depends_on` | array of strings | no | `[]` | resource or tracker names whose *lifecycle* this one depends on. Orders `prepare` at spawn and cleanup hooks in reverse. A name that is neither is an error the graph reports. Needing another resource's *value* is not this — see *Data edges*. |
 | `workdir` | string | no | workspace root | where every command this resource runs is spawned, relative to the workspace root (no `..`), except `[identity] key_command`, which always runs at the workspace root. Overridable per action — see `[actions.<name>]`. |
 | `reads` | array of strings | no | unset | files and directories this resource's running process reads, workspace-relative (a directory covers everything in it). When `tracker use` or `drop` changes the bytes of a rendered file it covers, the process is restarted. See *Rendered files under a running process*. |
-| `disposable` | array of strings | no | `[]` | ignored output this resource's tools refill on their own (`target`, `.next/cache`), which `newgit stop --evict` drops with the workspace instead of refusing. Nothing restores it. Same path rules as `[identity] produces`. See *Disposable build output*. |
+| `disposable` | array of strings | no | `[]` | ignored output this resource's tools refill on their own (`.next/cache`, a `dist`), which `newgit stop --evict` drops with the workspace instead of refusing. Nothing restores it. A cache that holds a `CACHEDIR.TAG` (Cargo's `target/`) needs no entry. Same path rules as `[identity] produces`. See *Disposable build output*. |
 
 `workdir` is applied as the spawned process's working directory, never as a
 `cd` prefix on the command string — so it cannot silently change what `&&`
@@ -822,8 +822,23 @@ require it to exist up front.
 
 Build output a tool fills lazily — Rust's `target/`, Next.js's
 `.next/cache` — is often the largest thing in a workspace, and no
-checkpoint holds it: it is ignored, and no tracker owns it. Without a
-declaration, `newgit stop --evict` refuses to delete it. Declare it:
+checkpoint holds it: it is ignored, and no tracker owns it.
+
+A cache needs nothing from you. An ignored directory that holds a
+`CACHEDIR.TAG` (the standard at <https://bford.info/cachedir/>, which
+Cargo writes into `target/`) is disposable as if declared: `stop --evict`
+and `remove` drop it and name it (`` `target` (cache) ``). And when
+`spawn` or `start` makes a workspace that lacks a cache another instance
+of the project has, it clones the most recently modified one into place
+in the background, copy-on-write (APFS, btrfs, XFS), so the first build
+is incremental and the copy costs almost no disk. Where the filesystem
+cannot clone, it does nothing: never a full copy. A process in the
+workspace sees the whole cache or none, and a build that made the
+directory first keeps its own. Each instance's `caches.log`, beside its
+resource logs, says what happened.
+
+Without a tag, `newgit stop --evict` refuses to delete ignored output.
+Declare it:
 
 ```toml
 # .newgit/resources/build-output.toml
@@ -1143,9 +1158,12 @@ unless `--discard-ignored` is given. It also refuses an initialized
 submodule, a linked worktree, and a process with its working directory in
 the workspace, the shell it was run from included: run it from outside.
 
-Declaring disposable build output (such as `target/`) so that a plain
-`--evict` frees it is not possible yet; `--discard-ignored` is the manual
-override (#447).
+A cache (a directory holding a `CACHEDIR.TAG`, such as Cargo's
+`target/`) and build output a resource declares `disposable` are dropped
+instead (see *Disposable build output*); `--discard-ignored` is the manual
+override for anything else (#447). With `keep_caches = true` in
+`~/.newgit/config.toml`, they stay in place beside the marker instead,
+and are there again after `start`.
 
 A restore that fails or is cut short never deletes what is at the path:
 it moves it aside, whole, to `.<name>.restore-failed` or
@@ -2679,10 +2697,19 @@ project with no remote: `newgit merge` stays local, `git push` goes to
 they are a member.
 
 Your own settings live in `~/.newgit/config.toml`, which newgit never
-writes. The one it reads is your default tracker per role, which beats the
-role's `priority` when you spawn. `<project>` is the `[project] name`:
+writes. One is your default tracker per role, which beats the role's
+`priority` when you spawn. `<project>` is the `[project] name`:
 
 ```toml
 [projects.<project>.roles]
 db = "staging-db"
+```
+
+The other is for this machine's disk: `keep_caches = true` makes `newgit
+stop --evict` leave caches and `disposable` output in place instead of
+dropping them, so the first build after `start` is warm. It is off by
+default, because those are usually most of a workspace's disk:
+
+```toml
+keep_caches = true
 ```

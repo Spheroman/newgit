@@ -118,24 +118,40 @@ impl Materializer for RealDirMaterializer {
 /// --evict` leaves at an instance's path — so restoring over it loses
 /// nothing. Anything else there was written after the eviction, by someone.
 pub fn is_evicted_stub(workspace: &Utf8Path) -> bool {
-    let only = |dir: &Utf8Path, allowed: &[&str]| -> bool {
+    // The marker, and what an eviction under `keep_caches = true` left
+    // beside it and listed (`kept-caches`): each listed path whole, and the
+    // directories on the way to it holding nothing else.
+    let mut leaves: Vec<Utf8PathBuf> = vec![
+        ".newgit/local/instance.toml".into(),
+        ".newgit/local/.gitignore".into(),
+    ];
+    let kept = crate::caches::kept(workspace);
+    if !kept.is_empty() {
+        leaves.push(crate::caches::KEPT_FILE.into());
+        leaves.extend(kept);
+    }
+    fn only(dir: &Utf8Path, relative: &Utf8Path, leaves: &[Utf8PathBuf]) -> bool {
         std::fs::read_dir(dir).is_ok_and(|entries| {
             entries.into_iter().all(|entry| {
                 entry.is_ok_and(|entry| {
-                    entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|name| allowed.contains(&name))
+                    let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
+                        return false;
+                    };
+                    let path = relative.join(&name);
+                    if leaves.contains(&path) {
+                        return true;
+                    }
+                    leaves
+                        .iter()
+                        .any(|leaf| leaf.starts_with(&path) && leaf != &path)
+                        && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                        && only(&dir.join(&name), &path, leaves)
                 })
             })
         })
-    };
-    only(workspace, &[".newgit"])
-        && only(&workspace.join(".newgit"), &["local"])
-        && only(
-            &workspace.join(".newgit/local"),
-            &["instance.toml", ".gitignore"],
-        )
+    }
+    std::fs::symlink_metadata(workspace.join(".newgit/local")).is_ok_and(|meta| meta.is_dir())
+        && only(workspace, Utf8Path::new(""), &leaves)
 }
 
 /// Gitignored marker inside a workspace pointing back at the store, so

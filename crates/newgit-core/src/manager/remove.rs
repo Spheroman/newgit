@@ -79,6 +79,11 @@ impl BranchManager {
                      rest (--purge)"
                 ));
             }
+            // What `keep_caches = true` left beside the marker goes now.
+            keep.disposed = crate::caches::kept(&workspace)
+                .into_iter()
+                .map(crate::evict::Disposed::cache)
+                .collect();
             // Only with `force`: `remove_forced` refuses otherwise.
             if workspace.exists() && !crate::materializer::is_evicted_stub(&workspace) {
                 keep.lost.push(format!(

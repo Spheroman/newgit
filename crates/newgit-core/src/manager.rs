@@ -49,6 +49,7 @@ use crate::tracker_repo::{
     pinned_revs, prune_unreferenced,
 };
 
+mod caches;
 mod encryption;
 mod evict;
 mod held_ports;
@@ -847,9 +848,12 @@ pub enum WorkspaceChange {
     Evicted {
         checkpoint: String,
         discarded: Vec<crate::evict::Discarded>,
-        /// Ignored paths a resource declares `disposable`, dropped with the
-        /// workspace for its build to refill (#447).
+        /// Ignored paths a resource declares `disposable`, and caches,
+        /// dropped with the workspace for its build to refill (#447).
         disposed: Vec<crate::evict::Disposed>,
+        /// Those left in place beside the marker instead, because this
+        /// machine says `keep_caches = true`.
+        kept: Vec<crate::evict::Disposed>,
         /// What of the workspace's `.git/` no checkpoint and no save keeps
         /// (reflogs, intent-to-add, hand-set index flags), said before the
         /// delete.
@@ -10179,11 +10183,41 @@ impl BranchManager {
             .extend(self.saved_copy_warnings(&workspace_root, &branches));
         for orphan in orphans {
             if !dry_run {
+                // A template a spawn is cloning from right now holds this
+                // lock; it stays until the next cleanup.
+                let lock_path = Utf8PathBuf::from(format!("{orphan}.lock"));
+                let lock = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&lock_path)
+                    .ok();
+                if lock.as_ref().is_some_and(|lock| lock.try_lock().is_err()) {
+                    continue;
+                }
                 std::fs::remove_dir_all(&orphan)
                     .map_err(|source| NewgitError::io(&orphan, source))?;
-                let _ = std::fs::remove_file(format!("{orphan}.lock"));
+                let _ = std::fs::remove_file(&lock_path);
             }
             outcome.orphan_workspaces.push(orphan);
+        }
+        // With no instance left, nothing is kept under the root: a lock a
+        // template left without its directory, then the root itself if that
+        // emptied it.
+        if !dry_run && live.is_empty() {
+            for entry in std::fs::read_dir(&workspace_root)
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if let Some(dir) = name.strip_suffix(".lock")
+                    && (dir == SOURCE_TEMPLATE_DIR
+                        || dir.starts_with(crate::materializer::SPARSE_TEMPLATE_PREFIX))
+                    && std::fs::symlink_metadata(workspace_root.join(dir)).is_err()
+                {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+            let _ = std::fs::remove_dir(&workspace_root);
         }
 
         // Stale pid numbers: retired to `stopped` in place, not removed —

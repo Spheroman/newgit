@@ -338,8 +338,11 @@ impl SnapshotRoots {
 /// directory it did not create" is not a failure mode worth risking to
 /// reclaim disk. Anything else is reported as unrecognized and left alone.
 ///
-/// A sparse template (`templates`: those a live binding uses) has no marker,
-/// but its name says newgit made it, and one no binding uses is garbage too.
+/// A template (`templates`: those a live binding uses) has no marker, but
+/// its name says newgit made it, and one no binding uses is garbage too,
+/// the full one included: the next spawn makes it again. So is a build
+/// cache clone whose process died before it moved it into its workspace
+/// ([`crate::caches::seeding_pid`]).
 pub fn orphan_workspaces(
     workspace_root: &Utf8Path,
     branches: &[BranchInstance],
@@ -353,14 +356,23 @@ pub fn orphan_workspaces(
     let mut orphans = Vec::new();
     let mut warnings = Vec::new();
     for dir in read_subdirs_sorted(workspace_root)? {
-        if claimed.contains(dir.as_path()) || dir.file_name() == Some(SOURCE_TEMPLATE_DIR) {
+        if claimed.contains(dir.as_path()) {
             continue;
         }
-        if dir
-            .file_name()
-            .is_some_and(|name| name.starts_with(SPARSE_TEMPLATE_PREFIX))
-        {
+        if dir.file_name().is_some_and(|name| {
+            name == SOURCE_TEMPLATE_DIR || name.starts_with(SPARSE_TEMPLATE_PREFIX)
+        }) {
             if !templates.contains(&dir) {
+                orphans.push(dir);
+            }
+            continue;
+        }
+        if let Some(pid) = dir.file_name().and_then(crate::caches::seeding_pid) {
+            let alive = !matches!(
+                nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
+                Err(nix::errno::Errno::ESRCH)
+            );
+            if !alive {
                 orphans.push(dir);
             }
             continue;

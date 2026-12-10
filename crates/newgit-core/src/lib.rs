@@ -1,4 +1,5 @@
 pub mod branch;
+pub mod caches;
 pub mod checkpoint;
 pub mod cleanup;
 pub mod compose;

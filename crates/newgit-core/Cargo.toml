@@ -36,6 +36,9 @@ nix = { version = "0.32", features = ["signal", "process", "net", "fs"] }
 # took longer than the install it was vetting.
 rayon = "1"
 rpassword = "7"
+# A rename that refuses to replace what is there (see caches.rs): a seeded
+# build cache never lands over one a build made meanwhile.
+rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.11"

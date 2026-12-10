@@ -268,7 +268,7 @@ fn remove_lists_the_disposable_output_it_deletes() {
     let run = newgit_ok(&root, &["remove", "x"]);
     assert!(
         run.stdout.contains(
-            "dropped:   `target` (2 files, `build-output`), declared disposable (its build \
+            "dropped:   `target` (2 files, `build-output`), disposable (its build \
              refills it)"
         ),
         "{}",
