@@ -271,14 +271,14 @@ fn a_target_adding_an_outside_git_file_is_not_taken_in(definition: &str) {
 #[test]
 fn a_target_adding_a_file_of_a_tracker_with_project_relative_paths_is_not_taken_in() {
     a_target_adding_an_outside_git_file_is_not_taken_in(
-        "audience = \"user\"\nstorage = \"local\"\npaths = [\"apps/t3code/.env\"]\n",
+        "audience = \"user\"\npaths = [\"apps/t3code/.env\"]\n",
     );
 }
 
 #[test]
 fn a_target_adding_a_file_of_a_tracker_with_a_mount_is_not_taken_in() {
     a_target_adding_an_outside_git_file_is_not_taken_in(
-        "audience = \"user\"\nstorage = \"local\"\nmount = \"apps/t3code\"\npaths = [\".env\"]\n",
+        "audience = \"user\"\nmount = \"apps/t3code\"\npaths = [\".env\"]\n",
     );
 }
 

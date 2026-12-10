@@ -12,7 +12,6 @@ use newgit_core::compose;
 use newgit_core::config::WorkspaceSection;
 use newgit_core::manager::BranchManager;
 use newgit_core::store::MetadataStore;
-use newgit_core::tracker::Storage;
 
 fn git_env(dir: &Utf8Path, args: &[&str], env: &[(&str, String)]) -> String {
     let output = Command::new("git")
@@ -180,7 +179,7 @@ fn a_git_tracker_defined_by_hand_is_carved_by_the_commit_that_defines_it() {
     let (store, repo) = setup(&temp);
     std::fs::write(
         store.paths().trackers.join("electron.toml"),
-        "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\nmount = \"apps/electron\"\npaths = [\".\"]\n",
+        "audience = \"project-devs\"\ngit = true\nmount = \"apps/electron\"\npaths = [\".\"]\n",
     )
     .expect("write definition");
     commit(&repo, &[], "define electron", 3_000);
@@ -277,9 +276,7 @@ fn history_that_once_committed_a_file_now_outside_git_composes_unchanged() {
     store.write_config(&config).expect("write config");
 
     let manager = BranchManager::open(store.clone()).expect("manager");
-    manager
-        .create_tracker("env", "user", Storage::Local)
-        .expect("tracker");
+    manager.create_tracker("env", "user").expect("tracker");
     manager
         .track_paths("env", &[Utf8PathBuf::from(".env.local")])
         .expect("track");

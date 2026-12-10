@@ -14,7 +14,6 @@ use camino::{Utf8Path, Utf8PathBuf};
 use newgit_core::config::WorkspaceSection;
 use newgit_core::manager::BranchManager;
 use newgit_core::store::MetadataStore;
-use newgit_core::tracker::Storage;
 use newgit_core::{NewgitError, SourceSubstrate};
 
 const ENV: &str = "SECRET=one\nWEB=http://127.0.0.1:8000\n";
@@ -75,8 +74,7 @@ fn project(temp: &Utf8Path) -> BranchManager {
     store.write_resource_file("web", WEB).expect("resource");
 
     let m = BranchManager::open(store).expect("manager");
-    m.create_tracker("env", "user", Storage::Local)
-        .expect("create tracker");
+    m.create_tracker("env", "user").expect("create tracker");
     m.track_paths("env", &[Utf8PathBuf::from(".env.local")])
         .expect("track");
     m.seed_tracker_from_store("env").expect("seed");

@@ -384,27 +384,28 @@ commit and the file. History from before `newgit init` is exempt, so an old
 committed `.env` does not block a first push; removing it is a history
 rewrite, which is not newgit's to do silently.
 
-### Audience and storage
+### Audience and sync
 
 Every tracker has an `audience` (`public`, `project-devs`, `user`, or
-`user:<login>`) and a `storage` (`local` or `remote`).
+`user:<login>`). There is no setting for whether it syncs: a tracker in Git
+travels with Git pushes, and a tracker outside Git syncs whenever the
+project has a remote.
 
 Locally, audience decides what `newgit export` ships and nothing else. On
 the newgit remote it is enforced: the remote mints tokens per tracker, so a
 reader gets only the trackers they may read, and a branch composed for them
 holds only those trackers in Git.
 
-`storage = "remote"` makes a tracker outside Git sync. A checkpoint pushes its
-revisions to the remote; `spawn --from-checkpoint` fetches them. A tracker
-with `audience = "user"` is per user: each person's content is their own
-repository on the remote, so spawning a teammate's checkpoint gives you
-your own `.env.local`, never theirs. `tracker create --storage remote`
-is refused until the project has a remote, rather than quietly behaving as
-local.
+With a remote, a checkpoint pushes a tracker outside Git's revisions there;
+`spawn --from-checkpoint` fetches them. Without one, it stays on this
+machine until a remote is added. A tracker with `audience = "user"` is per
+user: each person's content is their own repository on the remote, so
+spawning a teammate's checkpoint gives you your own `.env.local`, never
+theirs.
 
-**A synced tracker outside Git is encrypted to its audience (#338).** With
-`storage = "remote"` and an audience other than `public` (no opt-out: what a
-server must read, like newgit.dev's `site`, is `public`), each file is
+**A tracker outside Git is encrypted to its audience (#338).** With an
+audience other than `public` (no opt-out: what a server must read, like
+newgit.dev's `site`, is `public`, and is sent as plaintext), each file is
 encrypted whole with age on this machine before anything is sent. The
 recipients are computed, never read back: the members the audience names, as
 the remote lists them now (the remote is the membership authority), by the
@@ -438,7 +439,22 @@ while no remote was linked, or before encryption existed): the same content
 encrypted in a new history in its place, the plaintext rev kept on this
 machine, unsent, and said on stderr (#493). When that cannot happen, the
 refusal names the rev as the tracker's `main` and says `newgit tracker merge
-<tracker>`. Identities
+<tracker>`. Encryption never makes `checkpoint` or `undo` need the network:
+when a tracker cannot be encrypted (nobody in its audience has a key, or the
+remote is out of reach and this machine never read its audience), it is
+captured unencrypted on this machine, as with no remote, the checkpoint's
+sync leaves it out with a warning saying why, and the first checkpoint that
+can encrypt it does so before sending it. What it committed is held as if
+encrypted, as is anything a non-`public` tracker commits with no remote
+(deposits included, held under their tracker as
+`.newgit/deposits/<tracker>/<file>`, never as workspace paths): private
+content is never made public without `allow-plaintext`. Whatever path leads to a push of a non-`public`
+tracker's content, one gate right before it lists every commit it would
+send, reads each file's age header, and refuses the whole push unless each
+names exactly the audience's keys (and the recipients record is exactly
+theirs). A
+`public` tracker's history reaching the remote for the first time is said
+once. Identities
 for sandboxes and cloud agents are #430. The reference's *Encrypted
 trackers* has the details.
 
@@ -1882,8 +1898,8 @@ resource that is not up: the checkpoint goes ahead without it and names it
 on a `degraded:` line.
 
 With a remote, a checkpoint also syncs: the instance's commits are split
-into their trackers and pushed, and so are `storage = "remote"` tracker
-revisions. A `git push` from the workspace checkpoints first, so what
+into their trackers and pushed, and so are the revisions of every tracker
+outside Git. A `git push` from the workspace checkpoints first, so what
 reaches any remote is always something `undo` can return to.
 
 Undo first checkpoints the current state (reason `before-undo`), so undo is

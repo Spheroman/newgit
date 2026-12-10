@@ -318,15 +318,7 @@ fn a_spawn_that_fails_leaves_your_own_trackers_as_they_were() {
     let fixture = setup(&temp);
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            "runtime-env",
-            "--audience",
-            "user",
-            "--storage",
-            "remote",
-        ],
+        &["tracker", "create", "runtime-env", "--audience", "user"],
     );
     fixture.ok(
         &fixture.store,

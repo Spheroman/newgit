@@ -136,12 +136,12 @@ command = "{stack} down {{{{ports.api}}}}"
     .expect("write resource");
     std::fs::write(
         store.paths().trackers.join("local-db.toml"),
-        "audience = \"user\"\nstorage = \"local\"\npaths = [\".env.local-db\"]\nrole = \"db\"\npriority = 1\n",
+        "audience = \"user\"\npaths = [\".env.local-db\"]\nrole = \"db\"\npriority = 1\n",
     )
     .expect("write tracker");
     std::fs::write(
         store.paths().trackers.join("branch-db.toml"),
-        "audience = \"user\"\nstorage = \"local\"\npaths = [\".env.branch-db\"]\nrole = \"db\"\npriority = -1\nresources = [\"db\"]\n",
+        "audience = \"user\"\npaths = [\".env.branch-db\"]\nrole = \"db\"\npriority = -1\nresources = [\"db\"]\n",
     )
     .expect("write tracker");
     store

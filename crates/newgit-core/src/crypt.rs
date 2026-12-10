@@ -1,6 +1,6 @@
 //! Encrypting trackers outside Git to their audience (#338).
 //!
-//! A tracker outside Git that syncs (`storage = "remote"`) and whose
+//! A tracker outside Git (which syncs whenever the project has a remote) whose
 //! audience is not `public` is encrypted on this machine, file by file, with
 //! [age], before anything leaves it. Each file is encrypted whole and stored
 //! as an ordinary blob in the tracker's history, so Git's object model is
@@ -213,6 +213,25 @@ impl Recipients {
             });
         }
         Some(Self(set))
+    }
+
+    /// Whether `bytes` is a record as [`Self::to_text`] writes it, byte for
+    /// byte: its fixed header, then one `<who> <key>` line per recipient,
+    /// each key one age encrypts to. Who may be spelled any way a login is
+    /// (GitHub Enterprise's `ana_corp` among them): the gate compares the
+    /// record byte for byte with the audience's own, which is what keeps a
+    /// file's content from passing for one.
+    pub fn is_record(bytes: &[u8]) -> bool {
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return false;
+        };
+        let Some(parsed) = Self::parse(text) else {
+            return false;
+        };
+        parsed.to_text() == text
+            && parsed.iter().all(|recipient| {
+                usable_key(&recipient.key).as_deref() == Some(recipient.key.as_str())
+            })
     }
 
     /// What an age file encrypted to exactly these names in its header.

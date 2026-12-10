@@ -15,7 +15,6 @@ use newgit_core::config::WorkspaceSection;
 use newgit_core::error::NewgitError;
 use newgit_core::manager::BranchManager;
 use newgit_core::store::MetadataStore;
-use newgit_core::tracker::Storage;
 
 const SECRET: &str = "OUTSIDE_SECRET=leak_9a7e\n";
 
@@ -95,7 +94,7 @@ fn setup(temp: &Utf8Path, paths: &[&str]) -> (BranchManager, Utf8PathBuf, Utf8Pa
 
     let manager = BranchManager::open(store).expect("manager");
     manager
-        .create_tracker("env", "project-devs", Storage::Local)
+        .create_tracker("env", "project-devs")
         .expect("create tracker");
     let paths: Vec<Utf8PathBuf> = paths.iter().map(Utf8PathBuf::from).collect();
     manager.track_paths("env", &paths).expect("track");

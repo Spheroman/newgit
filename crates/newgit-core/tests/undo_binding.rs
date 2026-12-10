@@ -9,7 +9,6 @@ use newgit_core::SourceSubstrate;
 use newgit_core::config::WorkspaceSection;
 use newgit_core::manager::{BranchManager, TrackerMergeAction, Uncommitted, UndoOptions};
 use newgit_core::store::MetadataStore;
-use newgit_core::tracker::Storage;
 
 fn git(dir: &Utf8Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -63,9 +62,7 @@ fn setup(temp: &Utf8Path) -> BranchManager {
         )
         .expect("carve");
     let manager = BranchManager::open(store.clone()).expect("reopen");
-    manager
-        .create_tracker("env", "user", Storage::Local)
-        .expect("env");
+    manager.create_tracker("env", "user").expect("env");
     manager
         .track_paths("env", &[Utf8PathBuf::from(".env.local")])
         .expect("track");

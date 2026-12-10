@@ -69,6 +69,12 @@ pub struct CheckpointRecord {
     /// the binding back along with everything else.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub dropped: std::collections::BTreeSet<String>,
+    /// The trackers outside Git the checkpoint held that its sync did not
+    /// send (they could not be encrypted to their audience then, or the
+    /// send was refused). Only on the remote's copy, which leaves their
+    /// states out, so a spawn from it says why they are not there.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub not_synced: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -485,6 +491,7 @@ mod tests {
             resource_states: vec![],
             code: CodeState::default(),
             dropped: Default::default(),
+            not_synced: Default::default(),
         };
         log.save(&record).expect("save");
 
@@ -521,6 +528,7 @@ mod tests {
                     resource_states: vec![],
                     code: CodeState::default(),
                     dropped: Default::default(),
+                    not_synced: Default::default(),
                 }
             };
         use CheckpointReason::*;

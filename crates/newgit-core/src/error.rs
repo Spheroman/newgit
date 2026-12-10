@@ -121,6 +121,13 @@ pub enum NewgitError {
     #[error("tracker `{tracker}` is encrypted to its audience: {message}")]
     Encryption { tracker: String, message: String },
 
+    /// The remote said "you" are someone other than the login this machine
+    /// saved, so nothing is encrypted to them (#338). Unlike a missing key
+    /// or network, this is never waited out: whatever would be sent is
+    /// refused until it is settled.
+    #[error("tracker `{tracker}` is encrypted to its audience: {message}")]
+    WrongIdentity { tracker: String, message: String },
+
     /// Content this machine has held encrypted would be stored or sent
     /// unencrypted, and nobody released it here with `newgit tracker
     /// allow-plaintext` (#338).

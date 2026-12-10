@@ -10,7 +10,6 @@ use newgit_core::SourceSubstrate;
 use newgit_core::config::WorkspaceSection;
 use newgit_core::manager::BranchManager;
 use newgit_core::store::MetadataStore;
-use newgit_core::tracker::Storage;
 use newgit_core::tracker_repo::TrackerRepo;
 
 fn git(dir: &Utf8Path, args: &[&str]) -> String {
@@ -64,9 +63,7 @@ fn setup(temp: &Utf8Path) -> MetadataStore {
 
     std::fs::write(repo.join(".env.local"), ENV).expect("write env");
     let manager = BranchManager::open(store.clone()).expect("manager");
-    manager
-        .create_tracker("env", "user", Storage::Local)
-        .expect("create env");
+    manager.create_tracker("env", "user").expect("create env");
     manager
         .track_paths("env", &[Utf8PathBuf::from(".env.local")])
         .expect("track env");

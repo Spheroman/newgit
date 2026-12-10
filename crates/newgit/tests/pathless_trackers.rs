@@ -80,7 +80,6 @@ signal = "term"
 
 /// The issue's `branch-db`: no paths, opted into, brings the stack.
 const BRANCH_DB: &str = r#"audience = "user"
-storage = "local"
 paths = []
 priority = -1
 resources = ["db", "functions"]
@@ -202,8 +201,8 @@ fn a_tracker_with_no_paths_can_be_used_and_dropped() {
 #[test]
 fn role_alternatives_without_paths_swap_and_status_shows_the_bound_one() {
     let (_guard, temp) = tempdir();
-    let shared_db = "audience = \"user\"\nstorage = \"local\"\npaths = []\nrole = \"db\"\n";
-    let branch_db = "audience = \"user\"\nstorage = \"local\"\npaths = []\nrole = \"db\"\n\
+    let shared_db = "audience = \"user\"\npaths = []\nrole = \"db\"\n";
+    let branch_db = "audience = \"user\"\npaths = []\nrole = \"db\"\n\
                      priority = -1\nresources = [\"db\", \"functions\"]\n";
     let repo = setup(&temp, &[("shared-db", shared_db), ("branch-db", branch_db)]);
 
@@ -225,10 +224,10 @@ fn role_alternatives_without_paths_swap_and_status_shows_the_bound_one() {
 #[test]
 fn tracker_list_shows_trackers_with_no_paths_and_their_roles() {
     let (_guard, temp) = tempdir();
-    let shared_db = "audience = \"user\"\nstorage = \"local\"\npaths = []\nrole = \"db\"\n";
-    let branch_db = "audience = \"user\"\nstorage = \"local\"\npaths = []\nrole = \"db\"\n\
+    let shared_db = "audience = \"user\"\npaths = []\nrole = \"db\"\n";
+    let branch_db = "audience = \"user\"\npaths = []\nrole = \"db\"\n\
                      priority = -1\nresources = [\"db\", \"functions\"]\n";
-    let bare = "audience = \"user\"\nstorage = \"local\"\npaths = []\n";
+    let bare = "audience = \"user\"\npaths = []\n";
     let repo = setup(
         &temp,
         &[

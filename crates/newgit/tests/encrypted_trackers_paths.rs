@@ -14,10 +14,7 @@ const SECRET: &str = "API_KEY=hunter2\n";
 /// `env` (project-devs, synced) owning `paths`, and `feature-a` with the
 /// secret in each, checkpointed and merged.
 fn merged(fixture: &Fixture, paths: &[&str], files: &[&str]) -> Utf8PathBuf {
-    fixture.ok(
-        &fixture.store,
-        &["tracker", "create", "env", "--storage", "remote"],
-    );
+    fixture.ok(&fixture.store, &["tracker", "create", "env"]);
     for path in paths {
         fixture.ok(&fixture.store, &["tracker", "track", "env", path]);
     }
@@ -158,15 +155,7 @@ fn a_deleted_definition_replaced_by_a_public_one_is_refused() {
     std::fs::remove_file(definition_dir(&fixture).join("env.toml")).expect("rm");
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            "shared",
-            "--storage",
-            "remote",
-            "--audience",
-            "public",
-        ],
+        &["tracker", "create", "shared", "--audience", "public"],
     );
     fixture.ok(
         &fixture.store,
@@ -190,15 +179,7 @@ fn a_narrower_public_tracker_over_one_encrypted_path_is_refused() {
 
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            "open",
-            "--storage",
-            "remote",
-            "--audience",
-            "public",
-        ],
+        &["tracker", "create", "open", "--audience", "public"],
     );
     fixture.ok(&fixture.store, &["tracker", "track", "open", "secrets/b"]);
     commit_definitions(&fixture, "secrets/b is public");

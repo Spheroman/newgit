@@ -21,15 +21,7 @@ const SECRET: &str = "NOTE=plaintext-before-encryption\n";
 fn plaintext_main(fixture: &Fixture) -> Utf8PathBuf {
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            "notes",
-            "--audience",
-            "user",
-            "--storage",
-            "remote",
-        ],
+        &["tracker", "create", "notes", "--audience", "user"],
     );
     fixture.ok(&fixture.store, &["tracker", "track", "notes", "NOTES.md"]);
     git(&fixture.store, &["add", "-A"]);
@@ -190,11 +182,11 @@ fn capturing_first_then_checkpointing_sends_without_plaintext() {
 }
 
 /// When it cannot be encrypted (GitHub's keys unreachable, so nobody can
-/// say who the owner's keys are now), nothing is sent, `main` stays where
-/// it was, and the refusal names the rev as the tracker's `main` and gives
-/// the command that moves it, never advice that loops.
+/// say who the owner's keys are now), nothing of it is sent and `main`
+/// stays where it was. The checkpoint still succeeds: the sync leaves the
+/// tracker out and says why, and a later one sends it encrypted.
 #[test]
-fn a_plaintext_main_that_cannot_be_encrypted_is_refused_as_main_with_the_command_that_works() {
+fn a_plaintext_main_that_cannot_be_encrypted_is_kept_here_until_it_can() {
     let (_guard, temp) = tempdir();
     let fixture = setup(&temp);
     let workspace = plaintext_main(&fixture);
@@ -220,16 +212,14 @@ fn a_plaintext_main_that_cannot_be_encrypted_is_refused_as_main_with_the_command
         "{said}"
     );
     assert_eq!(main_of(&fixture), plain, "`main` is where it was: {said}");
-    let short = &plain[..12];
+    assert!(checkpoint.status.success(), "{said}");
     assert!(
-        said.contains(&format!("its `main` ({short}) would send")),
+        said.contains("`notes` is not in checkpoint") && said.contains("could not be encrypted"),
         "{said}"
     );
-    assert!(said.contains("newgit tracker merge notes"), "{said}");
-    assert!(!said.contains("capture the tracker again"), "{said}");
 
-    // And the command it names does work: `main` is the instance's
-    // encrypted rev, and the next checkpoint sends without plaintext.
+    // With the keys back, a merge makes the instance's encrypted rev its
+    // `main`, and the next checkpoint sends without plaintext.
     fixture.ok(&workspace, &["tracker", "merge", "notes"]);
     let checkpoint = fixture.newgit(&workspace, &["checkpoint"]);
     assert!(checkpoint.status.success(), "{}", all(&checkpoint));

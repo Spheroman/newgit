@@ -13,7 +13,6 @@ use crate::export_target::{
 pub struct TrackerDefinition {
     pub name: String,
     pub audience: String,
-    pub storage: Storage,
     /// Workspace-relative paths this tracker claims, as [`normalize_path`]
     /// spells them: its claims (`paths` in the file, relative to its mount)
     /// joined onto its mount. May be empty for lanes that only receive
@@ -149,19 +148,19 @@ pub const ACCESS_TRACKER: &str = "access";
 /// Where `access` is mounted: the definitions.
 pub const DEFINITIONS_DIR: &str = ".newgit/trackers";
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum Storage {
-    Local,
-    Remote,
-}
-
 /// On-disk shape (everything but the filename-derived name).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrackerDefinitionFile {
     audience: String,
-    storage: Storage,
+    /// Every definition committed before it was deleted says `storage`
+    /// (`local` or `remote`). A tracker outside Git now always syncs when
+    /// the project has a remote, and one in Git travels with Git, so the
+    /// key decides nothing. History is not rewritten, and compose and split
+    /// read definitions out of it, so the key is still accepted there and
+    /// dropped; nothing writes it.
+    #[serde(default, rename = "storage", skip_serializing)]
+    _storage: Option<serde::de::IgnoredAny>,
     /// Every definition committed before it was deleted says
     /// `merge_with_source`, which nothing ever read. History is not
     /// rewritten, and compose and split read definitions out of it, so the
@@ -247,17 +246,11 @@ fn place_claims(mount: &Utf8Path, claims: &[String]) -> (Vec<Utf8PathBuf>, Vec<U
 }
 
 impl TrackerDefinition {
-    pub fn new(
-        name: &str,
-        audience: String,
-        storage: Storage,
-        paths: Vec<Utf8PathBuf>,
-    ) -> Result<Self> {
+    pub fn new(name: &str, audience: String, paths: Vec<Utf8PathBuf>) -> Result<Self> {
         let paths: Vec<Utf8PathBuf> = paths.iter().map(|path| normalize_path(path)).collect();
         let mut definition = Self {
             name: name.to_owned(),
             audience,
-            storage,
             claims: paths.iter().map(ToString::to_string).collect(),
             paths,
             mount: Utf8PathBuf::from("."),
@@ -294,7 +287,6 @@ impl TrackerDefinition {
         let mut definition = Self {
             name: name.to_owned(),
             audience,
-            storage: Storage::Local,
             paths: vec![mount.clone()],
             mount,
             follow: "main".to_owned(),
@@ -387,7 +379,6 @@ impl TrackerDefinition {
         let definition = Self {
             name: name.to_owned(),
             audience: file.audience,
-            storage: file.storage,
             paths,
             mount,
             follow: file.follow.unwrap_or_else(|| "main".to_owned()),
@@ -565,17 +556,10 @@ impl TrackerDefinition {
     /// nothing: those are what make members of a role differ. Bound only
     /// when asked for (`priority` below this one's, and negative), so making
     /// a fork never changes what anything binds by default.
-    pub fn fork_as(
-        &self,
-        name: &str,
-        audience: String,
-        storage: Storage,
-        role: String,
-    ) -> Result<Self> {
+    pub fn fork_as(&self, name: &str, audience: String, role: String) -> Result<Self> {
         let mut fork = self.clone();
         fork.name = name.to_owned();
         fork.audience = audience;
-        fork.storage = storage;
         fork.maintainers = None;
         fork.role = Some(role);
         fork.priority = self.priority.min(0) - 1;
@@ -622,7 +606,7 @@ impl TrackerDefinition {
     pub fn to_file(&self) -> TrackerDefinitionFile {
         TrackerDefinitionFile {
             audience: self.audience.clone(),
-            storage: self.storage,
+            _storage: None,
             _merge_with_source: None,
             mount: (self.mount.as_str() != ".").then(|| self.mount.clone()),
             follow: (self.follow != "main").then(|| self.follow.clone()),
@@ -648,7 +632,6 @@ impl TrackerDefinition {
         let mut definition = Self {
             name: ROOT_TRACKER.to_owned(),
             audience: "project-devs".to_owned(),
-            storage: Storage::Local,
             paths: vec![Utf8PathBuf::from(".")],
             mount: Utf8PathBuf::from("."),
             follow: "main".to_owned(),
@@ -684,7 +667,6 @@ impl TrackerDefinition {
         let mut definition = Self {
             name: ACCESS_TRACKER.to_owned(),
             audience: "project-devs".to_owned(),
-            storage: Storage::Local,
             paths: vec![Utf8PathBuf::from(DEFINITIONS_DIR)],
             mount: Utf8PathBuf::from(DEFINITIONS_DIR),
             follow: "main".to_owned(),
@@ -713,12 +695,13 @@ impl TrackerDefinition {
     }
 
     /// Whether its content is encrypted to its audience before it leaves
-    /// this machine (#338): outside Git, synced (`storage = "remote"`), and
-    /// not `public`. There is no opt-out: content a server has to read is
-    /// `public`. A tracker in Git stays plaintext (Git composes it on the
-    /// server); so does one kept on this machine, which never leaves it.
+    /// this machine (#338): outside Git, and not `public`. A tracker outside
+    /// Git always syncs when the project has a remote, so this is every one
+    /// but a `public` one. There is no opt-out: content a server has to read
+    /// is `public`. A tracker in Git stays plaintext (Git composes it on the
+    /// server).
     pub fn encrypted_to_audience(&self) -> bool {
-        !self.git && self.storage == Storage::Remote && self.audience != "public"
+        !self.git && self.audience != "public"
     }
 
     /// Committed content with its own history, composed into workspaces
@@ -778,8 +761,13 @@ impl TrackerDefinition {
 /// Whether `contents` at `relative` (from the project root) is a definition
 /// exactly as `newgit init` writes it by default: `root`'s or `access`'s, and
 /// nobody's edit. Joining a project may replace such a file, which a copy
-/// that could not join wrote for itself.
+/// that could not join wrote for itself. A `storage` line is not counted:
+/// newgit 0.11.0 and earlier wrote one, and it decides nothing now.
 pub fn is_default_definition(relative: &Utf8Path, contents: &str) -> bool {
+    let contents: String = contents
+        .split_inclusive('\n')
+        .filter(|line| !line.trim_start().starts_with("storage ="))
+        .collect();
     [TrackerDefinition::root(), TrackerDefinition::access()]
         .iter()
         .any(|definition| {
@@ -1445,7 +1433,6 @@ mod tests {
         TrackerDefinition {
             name: name.to_owned(),
             audience: "project-devs".to_owned(),
-            storage: Storage::Local,
             paths: paths.iter().map(Utf8PathBuf::from).collect(),
             mount: Utf8PathBuf::from("."),
             follow: "main".to_owned(),
@@ -1514,7 +1501,6 @@ mod tests {
         let error = TrackerDefinition::new(
             "sneaky",
             "project-devs".to_owned(),
-            Storage::Local,
             vec![Utf8PathBuf::from(".newgit")],
         )
         .expect_err("`.newgit` is the root tracker's");
@@ -1527,7 +1513,7 @@ mod tests {
         let definition = TrackerDefinition::from_text(
             "t3code",
             path,
-            "audience = \"public\"\nstorage = \"remote\"\ngit = true\nmount = \"apps/t3code\"\nfollow = \"newgit\"\npaths = [\".\", \"!node_modules/\"]\n",
+            "audience = \"public\"\ngit = true\nmount = \"apps/t3code\"\nfollow = \"newgit\"\npaths = [\".\", \"!node_modules/\"]\n",
         )
         .expect("a mounted definition");
         assert_eq!(definition.mount, Utf8PathBuf::from("apps/t3code"));
@@ -1547,7 +1533,7 @@ mod tests {
         let outside = TrackerDefinition::from_text(
             "env",
             path,
-            "audience = \"user\"\nstorage = \"local\"\nmount = \"apps\"\npaths = [\".env\"]\n",
+            "audience = \"user\"\nmount = \"apps\"\npaths = [\".env\"]\n",
         )
         .expect("a tracker outside Git is mounted too, and never pinned");
         assert_eq!(outside.paths, vec![Utf8PathBuf::from("apps/.env")]);
@@ -1558,7 +1544,6 @@ mod tests {
         let error = TrackerDefinition::new(
             "runtime-env",
             "project-devs".to_owned(),
-            Storage::Local,
             vec![Utf8PathBuf::from("../.env")],
         )
         .expect_err("a tracker path outside the workspace is invalid");
@@ -1576,7 +1561,7 @@ mod tests {
         let definition = TrackerDefinition::from_text(
             "env",
             Utf8Path::new(".newgit/trackers/env.toml"),
-            "audience = \"user\"\nstorage = \"local\"\nmerge_with_source = true\npaths = [\".env\"]\n",
+            "audience = \"user\"\nmerge_with_source = true\npaths = [\".env\"]\n",
         )
         .expect("loads");
         let written = toml::to_string_pretty(&definition.to_file()).expect("serializes");
@@ -1592,7 +1577,6 @@ mod tests {
         std::fs::write(
             &path,
             r#"audience = "project-devs"
-storage = "local"
 merge_with_sauce = true
 "#,
         )

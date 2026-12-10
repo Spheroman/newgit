@@ -54,7 +54,7 @@ fn setup(temp: &Utf8Path) -> MetadataStore {
 fn define(store: &MetadataStore, name: &str, path: &str) {
     std::fs::write(
         store.paths().trackers.join(format!("{name}.toml")),
-        format!("audience = \"project-devs\"\nstorage = \"local\"\npaths = [\"{path}\"]\n"),
+        format!("audience = \"project-devs\"\npaths = [\"{path}\"]\n"),
     )
     .expect("write definition");
 }

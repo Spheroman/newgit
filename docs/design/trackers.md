@@ -71,7 +71,6 @@ gitlink, `.gitmodules`, or a nested `.git`.
 ```toml
 # .newgit/trackers/electron.toml — a tracker in Git
 audience = "project-devs"        # public | project-devs | user | user:<login>
-storage = "remote"               # local | remote
 git = true
 mount = "apps/electron"          # where its root sits in the parent; default "."
 follow = "main"                  # the ref `newgit pull electron` brings in; default "main"
@@ -81,14 +80,12 @@ resources = ["electron-dev"]
 
 # .newgit/trackers/local-db.toml — outside Git, the default
 audience = "project-devs"
-storage = "local"
 role = "db"                      # trackers sharing a role are alternatives
 paths = [".env.db"]
 resources = ["postgres"]
 
 # .newgit/trackers/staging-db.toml
 audience = "project-devs"
-storage = "remote"
 role = "db"
 paths = [".env.db"]
 priority = 10
@@ -101,7 +98,6 @@ authoritative list; in short:
 | Field | Meaning |
 |---|---|
 | `audience` | Required. Who may read its repo. Enforced by the remote (token minting). |
-| `storage` | Required. `local` or `remote`: where its synced state lives. |
 | `mount` | Where its root sits inside the parent that defines it. Default `.`: an overlay beside the parent's files. |
 | `follow` | The ref `newgit pull <tracker>` brings in. Default `main`. |
 | `paths` | Its claims, relative to the mount. `!` excludes: `[".", "!dist/"]`. The most specific owner of a path wins (see *Ownership*). |
@@ -123,6 +119,13 @@ about how sensitive the content is; that is the `audience`. A `.env` is a
 tracker outside Git, and so are agent notes, a db snapshot, and the public
 `site` page. Fail-closed is why outside Git is the default: a new tracker
 never lands in a commit by accident.
+
+**Whether a tracker syncs is not a setting (decided).** A tracker in Git
+travels with Git pushes. A tracker outside Git syncs to the project's remote
+whenever it has one, encrypted to its audience unless that is `public`, in
+which case it is sent as plaintext. The `storage` key (`local` or `remote`)
+that used to say this is gone; a definition from history that still has it
+loads, and the key is ignored.
 
 **Where a definition lives (decided).** A tracker's children are defined in
 its own `.newgit/trackers/`. Root's live in `access`, which is mounted there;

@@ -10,7 +10,6 @@ use newgit_core::config::WorkspaceSection;
 use newgit_core::deposit_diff::FileChange;
 use newgit_core::manager::{BranchManager, DiffPair, MismatchCause, VerifyResource};
 use newgit_core::store::MetadataStore;
-use newgit_core::tracker::Storage;
 
 fn git(dir: &Utf8Path, args: &[&str]) {
     let output = Command::new("git")
@@ -64,7 +63,7 @@ fn spawned(temp: &Utf8Path, resource: &str) -> BranchManager {
     .expect("write resource");
 
     let m = BranchManager::open(store).expect("manager");
-    m.create_tracker("db-snapshots", "project-devs", Storage::Local)
+    m.create_tracker("db-snapshots", "project-devs")
         .expect("create tracker");
     let m = BranchManager::open(m.store().clone()).expect("manager");
     m.spawn("feature", None).expect("spawn");

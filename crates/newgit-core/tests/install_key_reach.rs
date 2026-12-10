@@ -23,7 +23,6 @@ use newgit_core::manager::{
     BindingChoice, BranchManager, ResourceBindOutcome, Uncommitted, UndoOptions,
 };
 use newgit_core::store::MetadataStore;
-use newgit_core::tracker::Storage;
 
 fn git(dir: &Utf8Path, args: &[&str]) {
     let output = Command::new("git")
@@ -93,7 +92,7 @@ fn setup(temp: &Utf8Path, prepare: &str) -> BranchManager {
     }
     BranchManager::open(store.clone())
         .expect("manager")
-        .create_tracker("branch-db", "project-devs", Storage::Local)
+        .create_tracker("branch-db", "project-devs")
         .expect("tracker outside Git");
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "trackers"]);
@@ -203,7 +202,7 @@ fn dropping_a_tracker_outside_git_keeps_the_install() {
     let (_guard, temp) = tempdir();
     let manager = setup(&temp, DISCOVERING_INSTALL);
     manager
-        .create_tracker("env", "project-devs", Storage::Local)
+        .create_tracker("env", "project-devs")
         .expect("create");
     manager
         .track_paths("env", &[Utf8PathBuf::from(".env.local")])
@@ -247,7 +246,7 @@ fn creating_a_tracker_does_not_move_the_key() {
     let key = stored_key(deps(&first.resources));
 
     manager
-        .create_tracker("env", "project-devs", Storage::Local)
+        .create_tracker("env", "project-devs")
         .expect("create");
     manager
         .track_paths("env", &[Utf8PathBuf::from(".env.local")])

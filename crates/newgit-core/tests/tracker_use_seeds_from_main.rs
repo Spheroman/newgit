@@ -64,12 +64,12 @@ fn project(temp: &Utf8Path, seed: bool) -> BranchManager {
     let trackers = &store.paths().trackers;
     std::fs::write(
         trackers.join("shared-db.toml"),
-        "audience = \"user\"\nstorage = \"local\"\npaths = [\".env.db\"]\nrole = \"db\"\npriority = 10\n",
+        "audience = \"user\"\npaths = [\".env.db\"]\nrole = \"db\"\npriority = 10\n",
     )
     .expect("write");
     std::fs::write(
         trackers.join("branch-db.toml"),
-        "audience = \"user\"\nstorage = \"local\"\npaths = [\".env.db\"]\nrole = \"db\"\nresources = [\"fakedb\"]\n",
+        "audience = \"user\"\npaths = [\".env.db\"]\nrole = \"db\"\nresources = [\"fakedb\"]\n",
     )
     .expect("write");
     std::fs::write(
@@ -225,7 +225,7 @@ fn using_a_tracker_keeps_what_was_already_at_its_paths() {
     store.write_config(&config).expect("write config");
     std::fs::write(
         store.paths().trackers.join("local-env.toml"),
-        "audience = \"user\"\nstorage = \"local\"\npaths = [\".env.local\"]\npriority = -1\n",
+        "audience = \"user\"\npaths = [\".env.local\"]\npriority = -1\n",
     )
     .expect("write");
     let manager = BranchManager::open(store).expect("manager");

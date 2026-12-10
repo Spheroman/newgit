@@ -624,11 +624,11 @@ fn definition_names(store: &MetadataStore) -> Vec<String> {
 fn a_nested_file_that_cannot_be_a_child_is_skipped_not_fatal() {
     let (_guard, temp) = tempdir();
     let (store, _, _) = imported(&temp);
-    let in_git = "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\n";
+    let in_git = "audience = \"project-devs\"\ngit = true\n";
     define_in_t3code(
         &store,
         "outside",
-        "audience = \"project-devs\"\nstorage = \"local\"\nmount = \"x\"\npaths = [\".\"]\n",
+        "audience = \"project-devs\"\nmount = \"x\"\npaths = [\".\"]\n",
     );
     define_in_t3code(&store, "unmounted", &format!("{in_git}paths = [\".\"]\n"));
     define_in_t3code(&store, "broken", "this is not toml [");
@@ -652,7 +652,7 @@ fn a_nested_file_that_cannot_be_a_child_is_skipped_not_fatal() {
 fn another_projects_definitions_under_a_mount_are_not_this_projects() {
     let (_guard, temp) = tempdir();
     let (store, _, _) = imported(&temp);
-    let in_git = "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\n";
+    let in_git = "audience = \"project-devs\"\ngit = true\n";
     define_in_t3code(
         &store,
         "theirs",
@@ -933,7 +933,7 @@ fn a_split_carves_nothing_out_of_another_projects_definitions() {
     let (_guard, temp) = tempdir();
     let (store, _, _) = imported(&temp);
     let repo = store.paths().project_root.clone();
-    let in_git = "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\n";
+    let in_git = "audience = \"project-devs\"\ngit = true\n";
     commit_as(
         &repo,
         "ana",
@@ -973,7 +973,7 @@ fn a_nested_definition_the_project_ignores_is_ignored_by_a_split_too() {
         &[
             (
                 "apps/t3code/.newgit/trackers/env.toml",
-                "audience = \"project-devs\"\nstorage = \"local\"\npaths = [\".env\"]\n",
+                "audience = \"project-devs\"\npaths = [\".env\"]\n",
             ),
             ("apps/t3code/.newgit/trackers/broken.toml", "not toml ["),
             ("apps/t3code/.env", "A=1\n"),
@@ -1002,14 +1002,14 @@ fn every_way_of_naming_a_tracker_refuses_a_name_that_cannot_be_an_id() {
             )
             .expect_err("import");
         manager(&store)
-            .create_tracker(bad, "project-devs", newgit_core::tracker::Storage::Local)
+            .create_tracker(bad, "project-devs")
             .expect_err("create");
     }
     // Written by hand: skipped, so it cannot share a child's refs.
     let hand = store.paths().trackers.join("a__b.toml");
     std::fs::write(
         &hand,
-        "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\nmount = \"h\"\npaths = [\".\"]\n",
+        "audience = \"project-devs\"\ngit = true\nmount = \"h\"\npaths = [\".\"]\n",
     )
     .expect("write");
     assert!(!definition_names(&store).iter().any(|name| name == "a__b"));
@@ -1037,7 +1037,7 @@ fn every_way_of_naming_a_tracker_refuses_a_name_that_cannot_be_an_id() {
 fn a_nested_requires_names_a_sibling_as_a_path() {
     let (_guard, temp) = tempdir();
     let (store, _, _) = imported(&temp);
-    let in_git = "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\n";
+    let in_git = "audience = \"project-devs\"\ngit = true\n";
     define_in_t3code(
         &store,
         "needs",
@@ -1095,7 +1095,7 @@ fn an_export_refuses_a_tracker_inside_its_root_that_is_not_its_child() {
     let tip = git(&github, &["rev-parse", "newgit"]);
     std::fs::write(
         store.paths().trackers.join("stray.toml"),
-        "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\nmount = \"apps/t3code/src\"\npaths = [\".\"]\n",
+        "audience = \"project-devs\"\ngit = true\nmount = \"apps/t3code/src\"\npaths = [\".\"]\n",
     )
     .expect("write");
     git(&repo, &["add", "-A"]);

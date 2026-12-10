@@ -4,7 +4,6 @@ use camino::{Utf8Path, Utf8PathBuf};
 use newgit_core::export::{ExportFilter, Reason};
 use newgit_core::manager::BranchManager;
 use newgit_core::store::MetadataStore;
-use newgit_core::tracker::Storage;
 use newgit_core::{NewgitError, SourceSubstrate};
 
 fn git(dir: &Utf8Path, args: &[&str]) {
@@ -74,13 +73,13 @@ fn project_with_two_lanes(temp: &Utf8Path) -> (BranchManager, Utf8PathBuf) {
     let manager = BranchManager::open(MetadataStore::at(repo.clone())).expect("manager");
 
     manager
-        .create_tracker("generated-sdk", "public", Storage::Local)
+        .create_tracker("generated-sdk", "public")
         .expect("create public tracker");
     manager
         .track_paths("generated-sdk", &[Utf8PathBuf::from("src/generated")])
         .expect("track");
     manager
-        .create_tracker("runtime-env", "user", Storage::Local)
+        .create_tracker("runtime-env", "user")
         .expect("create user tracker");
     manager
         .track_paths("runtime-env", &[Utf8PathBuf::from(".env.local")])

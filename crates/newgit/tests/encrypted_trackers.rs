@@ -19,15 +19,7 @@ fn tracker_store(fixture: &Fixture) -> Utf8PathBuf {
 fn checkpointed(fixture: &Fixture, audience: &str) -> Utf8PathBuf {
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            "env",
-            "--storage",
-            "remote",
-            "--audience",
-            audience,
-        ],
+        &["tracker", "create", "env", "--audience", audience],
     );
     fixture.ok(&fixture.store, &["tracker", "track", "env", ".env.shared"]);
     fixture.ok(&fixture.store, &["spawn", "feature-a"]);
@@ -61,10 +53,7 @@ fn contains(haystack: &[u8], needle: &str) -> bool {
 fn the_remote_holds_ciphertext_and_who_it_is_for_while_the_workspace_holds_plaintext() {
     let (_guard, temp) = tempdir();
     let fixture = setup(&temp);
-    fixture.ok(
-        &fixture.store,
-        &["tracker", "create", "env", "--storage", "remote"],
-    );
+    fixture.ok(&fixture.store, &["tracker", "create", "env"]);
     fixture.ok(&fixture.store, &["tracker", "track", "env", ".env.shared"]);
     fixture.ok(&fixture.store, &["spawn", "feature-a"]);
     let workspace = workspace_of(&fixture, "feature-a");
@@ -220,27 +209,32 @@ fn a_plaintext_tracker_is_encrypted_on_its_next_capture_as_a_new_history_that_re
 }
 
 #[test]
-fn nobody_in_the_audience_with_a_key_refuses_the_capture() {
+fn nobody_in_the_audience_with_a_key_keeps_the_capture_on_this_machine() {
     let (_guard, temp) = tempdir();
     let fixture = setup(&temp);
     std::fs::remove_dir_all(temp.join("published-keys")).expect("rm");
-    fixture.ok(
-        &fixture.store,
-        &["tracker", "create", "env", "--storage", "remote"],
-    );
+    fixture.ok(&fixture.store, &["tracker", "create", "env"]);
     fixture.ok(&fixture.store, &["tracker", "track", "env", ".env.shared"]);
     fixture.ok(&fixture.store, &["spawn", "feature-a"]);
     let workspace = workspace_of(&fixture, "feature-a");
     std::fs::write(workspace.join(".env.shared"), SECRET).expect("write");
 
+    // Kept here, unencrypted, as with no remote, saying why; never sent.
     let output = fixture.newgit(&workspace, &["tracker", "capture", "env"]);
-    assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("`env` is kept on this machine unencrypted for now"),
+        "{stderr}"
+    );
     assert!(
         stderr.contains("nobody in its audience (ana, jack)"),
         "{stderr}"
     );
     assert!(stderr.contains("`public`"), "{stderr}");
+    let checkpoint = fixture.newgit(&workspace, &["checkpoint"]);
+    assert!(checkpoint.status.success());
+    assert!(String::from_utf8_lossy(&checkpoint.stderr).contains("`env` is not in checkpoint"));
     assert!(!fixture.remote.repo("jack.store.t.env").exists());
 }
 

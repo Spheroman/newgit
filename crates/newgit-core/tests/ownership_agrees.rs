@@ -65,9 +65,8 @@ fn git(dir: &Utf8Path, args: &[&str]) -> String {
     git_env(dir, args, &[])
 }
 
-const ROOT_TOML: &str =
-    "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\npaths = [\".\"]\n";
-const ACCESS_TOML: &str = "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\nmount = \".newgit/trackers\"\npaths = [\".\"]\nmaintainers = \"owner\"\n";
+const ROOT_TOML: &str = "audience = \"project-devs\"\ngit = true\npaths = [\".\"]\n";
+const ACCESS_TOML: &str = "audience = \"project-devs\"\ngit = true\nmount = \".newgit/trackers\"\npaths = [\".\"]\nmaintainers = \"owner\"\n";
 
 /// Where a tracker may be mounted, and the paths claims are made of.
 const MOUNTS: [&str; 4] = [".", "apps", "apps/x", "apps/x/sec"];
@@ -107,7 +106,7 @@ struct Generated {
 impl Generated {
     fn toml(&self) -> String {
         let mut text = format!(
-            "audience = \"{}\"\nstorage = \"local\"\ngit = {}\n",
+            "audience = \"{}\"\ngit = {}\n",
             if self.git { "public" } else { "user" },
             self.git
         );

@@ -54,14 +54,11 @@ fn who(name: &str, time: i64) -> Vec<(&'static str, String)> {
     ]
 }
 
-const ROOT_TOML: &str =
-    "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\npaths = [\".\"]\n";
-const ACCESS_TOML: &str = "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\nmount = \".newgit/trackers\"\npaths = [\".\"]\nmaintainers = \"owner\"\n";
+const ROOT_TOML: &str = "audience = \"project-devs\"\ngit = true\npaths = [\".\"]\n";
+const ACCESS_TOML: &str = "audience = \"project-devs\"\ngit = true\nmount = \".newgit/trackers\"\npaths = [\".\"]\nmaintainers = \"owner\"\n";
 
 fn mounted(mount: &str) -> String {
-    format!(
-        "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\nmount = \"{mount}\"\npaths = [\".\"]\n"
-    )
+    format!("audience = \"project-devs\"\ngit = true\nmount = \"{mount}\"\npaths = [\".\"]\n")
 }
 
 fn tempdir() -> (tempfile::TempDir, Utf8PathBuf) {

@@ -81,7 +81,7 @@ fn a_missing_program_fails_naming_its_resource_and_hook() {
     std::fs::write(store.paths().resources.join("db.toml"), DB).expect("write");
     std::fs::write(
         store.paths().trackers.join("db-snapshots.toml"),
-        "audience = \"user\"\nstorage = \"local\"\npaths = []\n",
+        "audience = \"user\"\npaths = []\n",
     )
     .expect("write tracker");
 

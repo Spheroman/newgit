@@ -38,7 +38,7 @@ use crate::crypt::{Recipient, Recipients};
 use crate::error::{NewgitError, Result};
 use crate::remote::{Acting, Scope, basic_auth_header};
 use crate::source::GitSource;
-use crate::tracker::{Storage, TrackerDefinition};
+use crate::tracker::TrackerDefinition;
 use crate::tracker_repo::Branch;
 
 /// `main` of one tracker, encrypted again to its audience as it is now.
@@ -60,6 +60,60 @@ pub struct Reencrypted {
     pub error: Option<String>,
 }
 
+/// The key [`BranchManager::audience_failures`] keeps a failure to reach the
+/// remote or GitHub at all under: no audience is spelled this way.
+pub(super) const UNREACHABLE: &str = "\0unreachable";
+
+/// A failed audience read, kept to answer again with the same error.
+#[derive(Debug)]
+pub(super) enum Failed {
+    Remote { status: u16, message: String },
+    WrongIdentity(String),
+    Encryption(String),
+    Other(String),
+}
+
+impl Failed {
+    fn of(error: &NewgitError) -> Self {
+        match error {
+            NewgitError::Remote { status, message } => Self::Remote {
+                status: *status,
+                message: message.clone(),
+            },
+            NewgitError::WrongIdentity { message, .. } => Self::WrongIdentity(message.clone()),
+            NewgitError::Encryption { message, .. } => Self::Encryption(message.clone()),
+            other => Self::Other(other.to_string()),
+        }
+    }
+
+    /// The same error again, for `tracker`.
+    fn again(&self, tracker: &str) -> NewgitError {
+        match self {
+            Self::Remote { status, message } => NewgitError::Remote {
+                status: *status,
+                message: message.clone(),
+            },
+            Self::WrongIdentity(message) => NewgitError::WrongIdentity {
+                tracker: tracker.to_owned(),
+                message: message.clone(),
+            },
+            Self::Encryption(message) => NewgitError::Encryption {
+                tracker: tracker.to_owned(),
+                message: message.clone(),
+            },
+            Self::Other(message) => NewgitError::Unsupported(message.clone()),
+        }
+    }
+}
+
+/// Why a tracker's content could not be encrypted in this command.
+#[derive(Debug, Clone)]
+pub(super) struct Unsealed {
+    pub why: String,
+    /// Whether sending it is refused outright, rather than waited out.
+    pub refused: bool,
+}
+
 /// Who a tracker's audience is right now.
 #[derive(Debug, Clone)]
 pub(super) struct Audience {
@@ -70,7 +124,7 @@ pub(super) struct Audience {
 /// Whether the member list has to be read from the remote now, or may come
 /// from what this machine last read when the remote cannot be reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Fresh {
+pub(crate) enum Fresh {
     /// Before anything is published.
     Required,
     /// For a capture, which publishes nothing by itself.
@@ -172,7 +226,11 @@ impl BranchManager {
             .cloned();
         let audience = match memo {
             Some(audience) => audience,
-            None => match self.read_audience(definition, branch) {
+            None => match self
+                .failed_audience(definition)
+                .map_or_else(|| self.read_audience(definition, branch), Err)
+                .inspect_err(|error| self.remember_failed_audience(definition, error))
+            {
                 Ok(audience) => {
                     self.audiences
                         .lock()
@@ -205,6 +263,34 @@ impl BranchManager {
             )));
         }
         Ok(audience)
+    }
+
+    /// Why reading `definition`'s audience failed earlier in this command,
+    /// as the same error, if it did ([`BranchManager::audience_failures`]).
+    fn failed_audience(&self, definition: &TrackerDefinition) -> Option<NewgitError> {
+        let failures = self
+            .audience_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        failures
+            .get(&definition.audience)
+            .or_else(|| failures.get(UNREACHABLE))
+            .map(|failed| failed.again(&definition.name))
+    }
+
+    fn remember_failed_audience(&self, definition: &TrackerDefinition, error: &NewgitError) {
+        let failed = Failed::of(error);
+        // Not reaching the remote or GitHub at all (no HTTP status) is
+        // every audience's failure, not only this one's.
+        let key = match error {
+            NewgitError::Remote { status: 0, .. } => UNREACHABLE,
+            _ => definition.audience.as_str(),
+        };
+        self.audience_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(key.to_owned())
+            .or_insert(failed);
     }
 
     /// [`Self::audience_of`] from the remote and GitHub, remembered here.
@@ -272,7 +358,7 @@ impl BranchManager {
             .or_else(|| cache.me.clone());
         match pinned {
             Some(pinned) if pinned == answered => Ok(pinned),
-            Some(pinned) => Err(NewgitError::Encryption {
+            Some(pinned) => Err(NewgitError::WrongIdentity {
                 tracker: tracker.to_owned(),
                 message: format!(
                     "the remote says you are `{answered}`, but this machine is logged in as \
@@ -363,34 +449,59 @@ impl BranchManager {
             return Ok(None);
         }
         if !definition.encrypted_to_audience() {
-            let root = branch.map_or_else(
-                || self.store.paths().project_root.clone(),
-                |branch| branch.workspace_path.clone(),
-            );
-            let paths: Vec<String> = if definition.paths.is_empty() {
-                Vec::new()
-            } else {
-                crate::tracker::collect_owned_files(&root, definition)?
-                    .into_iter()
-                    .map(|(relative, _)| relative.into_string())
-                    .collect()
-            };
+            let paths = self.owned_paths(definition, branch)?;
             self.refuse_releasing(definition, &paths)?;
             return Ok(None);
         }
+        // Private content kept here in plaintext, for want of a remote or
+        // of the means to encrypt it, is held as if encrypted (the capture
+        // records what it commits: `CaptureAt::private`): it never leaves
+        // unencrypted (the tracker turned `public`, or its files committed
+        // with Git) without `newgit tracker allow-plaintext`.
         if self.remote.is_none() {
             return Ok(None);
         }
-        let audience = self.audience_of(definition, branch, Fresh::Preferred)?;
+        // Who it is for cannot be said (nobody in it has a key, or the
+        // remote cannot be reached and this machine never read it): kept
+        // here unencrypted, as with no remote, so a checkpoint or an undo
+        // never fails for want of the network. Nothing of it is sent until
+        // a capture can encrypt it (the sync leaves it out, saying why),
+        // and the sync that can encrypts the unsent commits again first.
+        let audience = match self.audience_of(definition, branch, Fresh::Preferred) {
+            Ok(audience) => audience,
+            Err(error) => {
+                let why = one_line(&error.to_string());
+                eprintln!(
+                    "warning: `{}` is kept on this machine unencrypted for now, since it cannot \
+                     be encrypted to its audience ({why}); nothing of it is sent until it can be",
+                    definition.name
+                );
+                self.note_unsealed(&definition.name, &error);
+                return Ok(None);
+            }
+        };
         self.announce(&definition.name, &audience);
         Ok(Some(audience.recipients))
     }
 
-    /// Whether `definition`'s content leaves this machine unencrypted: a
-    /// tracker in Git (committed and pushed as it is), or one outside Git
-    /// that syncs and is `public`.
-    fn stores_unencrypted(definition: &TrackerDefinition) -> bool {
-        definition.git || (definition.storage == Storage::Remote && definition.audience == "public")
+    /// The files `definition` owns in `branch`'s workspace (the project
+    /// root without one), as a capture would collect them.
+    fn owned_paths(
+        &self,
+        definition: &TrackerDefinition,
+        branch: Option<&BranchInstance>,
+    ) -> Result<Vec<String>> {
+        if definition.paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let root = branch.map_or_else(
+            || self.store.paths().project_root.clone(),
+            |branch| branch.workspace_path.clone(),
+        );
+        Ok(crate::tracker::collect_owned_files(&root, definition)?
+            .into_iter()
+            .map(|(relative, _)| relative.into_string())
+            .collect())
     }
 
     /// Refuse to put `paths` of `definition` anywhere unencrypted when this
@@ -407,20 +518,20 @@ impl BranchManager {
         definition: &TrackerDefinition,
         paths: &[String],
     ) -> Result<()> {
-        if !Self::stores_unencrypted(definition) || paths.is_empty() {
+        if definition.encrypted_to_audience() || paths.is_empty() {
             return Ok(());
         }
         let held = self.held_sealed_paths()?;
-        let mut found: Vec<&str> = paths
+        let mut found: Vec<String> = paths
             .iter()
-            .map(String::as_str)
-            .filter(|path| held.holds(path))
+            .filter_map(|path| held.held_as(Some(&definition.name), path))
             .collect();
         if found.is_empty() {
             return Ok(());
         }
         found.sort_unstable();
         found.dedup();
+        let found: Vec<&str> = found.iter().map(String::as_str).collect();
         Err(NewgitError::PlaintextRefused(refusal_text(
             &definition.name,
             definition,
@@ -548,7 +659,7 @@ impl BranchManager {
     }
 
     /// [`Self::remote_has`] for `tracker`'s own repo alone.
-    fn remote_has_own(&self, tracker: &str) -> Vec<String> {
+    pub(super) fn remote_has_own(&self, tracker: &str) -> Vec<String> {
         let Some(base) = self.remote_refs() else {
             return Vec::new();
         };
@@ -566,11 +677,19 @@ impl BranchManager {
         ) else {
             return Vec::new();
         };
+        // A sent ref is `<base>/sent/<repo>/trackers/<tracker>/…`, and a
+        // repo's name has no `/` in it: matched exactly there, never as a
+        // substring a repo's name could hold.
         let sent_prefix = format!("{base}/sent/");
-        let sent = format!("/trackers/{tracker}/");
+        let own = format!("trackers/{tracker}/");
         refs.lines()
             .map(str::trim)
-            .filter(|name| !name.starts_with(&sent_prefix) || name.contains(&sent))
+            .filter(|name| match name.strip_prefix(&sent_prefix) {
+                None => true,
+                Some(sent) => sent
+                    .split_once('/')
+                    .is_some_and(|(_, destination)| destination.starts_with(&own)),
+            })
             .map(ToOwned::to_owned)
             .collect()
     }
@@ -871,19 +990,15 @@ impl BranchManager {
 
     /// Make the remote's `main` of `definition` this machine's, when this
     /// machine has none or one behind it: what `newgit tracker pull`, and a
-    /// spawn in a fresh clone, start from. Only a shared tracker whose
-    /// `main` lives on the remote. Its `main` after, if any.
+    /// spawn in a fresh clone, start from. Only a shared tracker outside
+    /// Git, whose `main` lives on the remote. Its `main` after, if any.
     pub(super) fn bring_remote_main(
         &self,
         definition: &TrackerDefinition,
         acting: Acting<'_>,
     ) -> Result<Option<String>> {
         let lane = self.lane(&definition.name);
-        if definition.git
-            || definition.storage != Storage::Remote
-            || definition.audience == "user"
-            || self.remote.is_none()
-        {
+        if definition.git || definition.audience == "user" || self.remote.is_none() {
             return Ok(lane.main());
         }
         let Some(theirs) = self.fetch_remote_main(definition, acting)? else {
@@ -895,8 +1010,8 @@ impl BranchManager {
         }
     }
 
-    /// Move the remote's `main` for a shared tracker whose synced state
-    /// lives there (`storage = "remote"`) to `rev`. A checkpoint's sync
+    /// Move the remote's `main` for a shared tracker outside Git (whose
+    /// synced state lives there) to `rev`. A checkpoint's sync
     /// pushes only such a tracker's pins and instance branches, never its
     /// `main`, so this is the one way that `main` moves.
     ///
@@ -922,7 +1037,7 @@ impl BranchManager {
         rev: &str,
         acting: Acting<'_>,
     ) -> Result<Option<(String, Option<String>)>> {
-        if definition.storage != Storage::Remote || definition.audience == "user" {
+        if definition.git || definition.audience == "user" {
             return Ok(None);
         }
         let Some(link) = &self.remote else {
@@ -959,8 +1074,14 @@ impl BranchManager {
         let capped = credential.capped.clone();
         let url = credential.remote.clone().unwrap_or_default();
         let auth = basic_auth_header(&credential);
+        let first_public = !definition.encrypted_to_audience()
+            && theirs.is_none()
+            && self.remote_has_own(&definition.name).is_empty();
         let location = format!("--git-dir={}", self.store.paths().tracker_store);
         let pin = format!("refs/trackers/{}/pins/{rev}", definition.name);
+        // The invariant every push of tracker content holds (see
+        // [`Self::refuse_plaintext_push`]).
+        self.refuse_plaintext_push(definition, &[pin.as_str(), rev], None)?;
         let pushing = super::tracker_push_location(&location, definition);
         GitSource::push_refs(&pushing, &url, &[format!("{pin}:{pin}")], Some(&auth))?;
         // A fork's repo is made by its first write, which the pin just was,
@@ -992,6 +1113,9 @@ impl BranchManager {
                 &[],
             );
             self.forget_unsent();
+        }
+        if first_public {
+            announce_public(&definition.name, &link.project);
         }
         Ok(Some((link.project.clone(), capped)))
     }
@@ -1031,6 +1155,42 @@ impl BranchManager {
             walk = parent;
         }
         Ok(false)
+    }
+
+    /// The one invariant every push of a tracker's content holds, checked
+    /// right before it, whatever path got there: every file a commit the
+    /// push would send introduces (everything behind `tips` the remote is
+    /// not known to have) of a tracker whose audience is not `public` is an
+    /// age file whose header names exactly its audience's keys, and its
+    /// record is exactly the record of those keys. Read from the headers
+    /// themselves, never from how a ref came to point where it does, so a
+    /// branch moved by a capture made offline, a checkout, an undo, or a
+    /// merge is judged the same way; and a file that only begins like an age
+    /// file, or one at the record's path, is caught. Refused whole.
+    pub(super) fn refuse_plaintext_push(
+        &self,
+        definition: &TrackerDefinition,
+        tips: &[&str],
+        branch: Option<&BranchInstance>,
+    ) -> Result<()> {
+        if !definition.encrypted_to_audience() {
+            return Ok(());
+        }
+        let audience = self.audience_of(definition, branch, Fresh::Required)?;
+        let known = self.remote_has(&definition.name);
+        let lane = self.lane(&definition.name);
+        for tip in tips {
+            let unsent = lane.unsent(tip, &known, Some(&audience.recipients))?;
+            if let Some(found) = unsent.plaintext.or(unsent.stale) {
+                return Err(NewgitError::PlaintextRefused(format!(
+                    "tracker `{}`: this push would send {found}, which is not encrypted to \
+                     its audience (`{}`, not `public`), so nothing was pushed. A checkpoint \
+                     that can encrypt it to its audience sends it encrypted instead",
+                    definition.name, definition.audience
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Refuse to send a rev of an encrypted tracker that would carry a file
@@ -1090,7 +1250,7 @@ impl BranchManager {
         let known = self.remote_has(&definition.name);
         let lane = self.lane(&definition.name);
         if !definition.encrypted_to_audience() {
-            if !Self::stores_unencrypted(definition) || self.held_sealed_paths()?.is_empty() {
+            if self.held_sealed_paths()?.is_empty() {
                 return Ok(());
             }
             // Everything the remote would receive, not only the tip: an
@@ -1219,6 +1379,41 @@ impl BranchManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(tracker.to_owned(), why);
     }
+
+    /// Remember that what `tracker` holds in this command could not be
+    /// encrypted to its audience, and why: the checkpoint's sync leaves it
+    /// out rather than refusing everything, and catches up at the next one
+    /// that can encrypt it. Except when the remote lied about who you are
+    /// ([`NewgitError::WrongIdentity`]): that sync is refused.
+    pub(super) fn note_unsealed(&self, tracker: &str, error: &NewgitError) {
+        self.unsealed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                tracker.to_owned(),
+                Unsealed {
+                    why: one_line(&error.to_string()),
+                    refused: matches!(error, NewgitError::WrongIdentity { .. }),
+                },
+            );
+    }
+
+    /// `tracker` is encrypted to its audience as it is now, after all.
+    pub(super) fn forget_unsealed(&self, tracker: &str) {
+        self.unsealed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(tracker);
+    }
+
+    /// Why `tracker` could not be encrypted in this command, if it could not.
+    pub(super) fn unsealed(&self, tracker: &str) -> Option<Unsealed> {
+        self.unsealed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(tracker)
+            .cloned()
+    }
 }
 
 /// What [`BranchManager::refuse_releasing`] says: the paths, where they
@@ -1295,4 +1490,19 @@ fn audience_from(logins: &[String], keys: &BTreeMap<String, Vec<String>>) -> Aud
         recipients,
         keyless,
     }
+}
+
+/// `text` on one line: an error's continuation lines folded in.
+pub(super) fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Said once, when a `public` tracker's history first reaches the remote:
+/// all of it is readable there, unencrypted, including what was captured
+/// while it never left this machine.
+pub(super) fn announce_public(tracker: &str, project: &str) {
+    eprintln!(
+        "notice: `{tracker}` is public: its history is now on {project}, unencrypted, for \
+         anyone to read"
+    );
 }

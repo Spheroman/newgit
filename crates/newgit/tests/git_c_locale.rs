@@ -106,18 +106,7 @@ fn setup(temp: &Utf8Path) -> Utf8PathBuf {
     store.write_config(&config).expect("write config");
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "-m", "newgit"]);
-    newgit_ok(
-        &repo,
-        &[
-            "tracker",
-            "create",
-            "notes",
-            "--audience",
-            "user",
-            "--storage",
-            "local",
-        ],
-    );
+    newgit_ok(&repo, &["tracker", "create", "notes", "--audience", "user"]);
     newgit_ok(&repo, &["tracker", "track", "notes", "notes"]);
     repo
 }

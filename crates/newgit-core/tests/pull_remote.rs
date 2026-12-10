@@ -194,7 +194,7 @@ fn a_history_adding_a_file_a_tracker_outside_git_owns_is_refused() {
     let repo = store.paths().project_root.clone();
     std::fs::write(
         repo.join(".newgit/trackers/t3-env.toml"),
-        "audience = \"user\"\nstorage = \"local\"\nmount = \"apps/t3code\"\npaths = [\".env\"]\n",
+        "audience = \"user\"\nmount = \"apps/t3code\"\npaths = [\".env\"]\n",
     )
     .expect("write");
     git(&repo, &["add", "-A"]);

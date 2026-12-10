@@ -7,7 +7,6 @@ use newgit_core::config::WorkspaceSection;
 use newgit_core::manager::{BranchManager, UndoOptions};
 use newgit_core::store::MetadataStore;
 use newgit_core::supervisor::Supervisor;
-use newgit_core::tracker::Storage;
 use newgit_core::{NewgitError, SourceSubstrate};
 
 fn git(dir: &Utf8Path, args: &[&str]) {
@@ -89,7 +88,7 @@ fn checkpoint_and_undo_restore_source_trackers_and_dirty_state() {
     let (_guard, temp) = tempdir();
     let store = setup(&temp);
     let m = manager(store);
-    m.create_tracker("runtime-env", "user", Storage::Local)
+    m.create_tracker("runtime-env", "user")
         .expect("create tracker");
     m.track_paths("runtime-env", &[Utf8PathBuf::from(".env.local")])
         .expect("track");
@@ -334,7 +333,7 @@ fn into_tracker_deposits_into_lane_and_restore_reads_it_back() {
     write_resource(&store, "db", DB_TRACKER_DEPOSIT_RESOURCE);
     let m = manager(store);
     // Deposit-only lane: no owned workspace paths.
-    m.create_tracker("db-snapshots", "project-devs", Storage::Local)
+    m.create_tracker("db-snapshots", "project-devs")
         .expect("create tracker");
     let m = manager(m.store().clone());
     let ws = m
@@ -519,7 +518,7 @@ fn identical_checkpoints_dedupe_lane_revs() {
     let (_guard, temp) = tempdir();
     let store = setup(&temp);
     let m = manager(store);
-    m.create_tracker("runtime-env", "user", Storage::Local)
+    m.create_tracker("runtime-env", "user")
         .expect("create tracker");
     m.track_paths("runtime-env", &[Utf8PathBuf::from(".env.local")])
         .expect("track");

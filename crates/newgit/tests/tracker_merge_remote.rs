@@ -1,4 +1,4 @@
-//! `newgit tracker merge` on a shared tracker stored on the remote moves the
+//! `newgit tracker merge` on a shared tracker outside Git moves the
 //! remote's `main` too: the tracker repo's branch `main`, as that of a
 //! tracker in Git is. A checkpoint's sync never pushes a shared tracker's `main`,
 //! so without this a merge reached nobody but this machine.
@@ -7,20 +7,12 @@
 
 include!("support/fake_remote.rs");
 
-/// `name` defined with `--storage <storage>`, owning `site`, and an
-/// instance `landing` that has captured content for it.
-fn captured(fixture: &Fixture, name: &str, audience: &str, storage: &str) -> Utf8PathBuf {
+/// `name` defined with `audience`, owning `site`, and an instance
+/// `landing` that has captured content for it.
+fn captured(fixture: &Fixture, name: &str, audience: &str) -> Utf8PathBuf {
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            name,
-            "--audience",
-            audience,
-            "--storage",
-            storage,
-        ],
+        &["tracker", "create", name, "--audience", audience],
     );
     fixture.ok(&fixture.store, &["tracker", "track", name, "site"]);
     fixture.ok(&fixture.store, &["spawn", "landing"]);
@@ -39,12 +31,12 @@ fn local_main(fixture: &Fixture, tracker: &str) -> String {
 }
 
 #[test]
-fn merging_a_shared_remote_tracker_moves_its_main_on_the_remote() {
+fn merging_a_shared_tracker_moves_its_main_on_the_remote() {
     let (_guard, temp) = tempdir();
     let fixture = setup(&temp);
     // A page the remote serves, so `public` and plaintext (#338); encrypted
     // trackers' merges are in tests/encrypted_trackers.rs.
-    let workspace = captured(&fixture, "site", "public", "remote");
+    let workspace = captured(&fixture, "site", "public");
 
     let output = fixture.ok(&workspace, &["tracker", "merge", "site"]);
     assert!(
@@ -73,21 +65,4 @@ fn merging_a_shared_remote_tracker_moves_its_main_on_the_remote() {
         git(&repo, &["rev-parse", "refs/heads/main"]),
         local_main(&fixture, "site")
     );
-}
-
-#[test]
-fn merging_a_local_tracker_stays_on_this_machine() {
-    let (_guard, temp) = tempdir();
-    let fixture = setup(&temp);
-    let workspace = captured(&fixture, "notes", "project-devs", "local");
-    let before = fixture.remote.requests().len();
-
-    let output = fixture.ok(&workspace, &["tracker", "merge", "notes"]);
-    assert!(!output.contains("remote:"), "{output}");
-    assert_eq!(
-        fixture.remote.requests().len(),
-        before,
-        "nothing asked of the remote"
-    );
-    assert!(!fixture.remote.repo("jack.store.t.notes").exists());
 }

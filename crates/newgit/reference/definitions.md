@@ -97,14 +97,12 @@ and build the setup around that. Some patterns:
   ```toml
   # .newgit/trackers/shared-db.toml — what a spawn gets unless asked
   audience = "project-devs"
-  storage = "local"
   role = "db"
   priority = 10
   paths = [".env.db"]              # points at the one shared database
 
   # .newgit/trackers/branch-db.toml — `--use branch-db`, or swap in later
   audience = "project-devs"
-  storage = "local"
   role = "db"
   paths = [".env.db"]              # points at 127.0.0.1:54322
   resources = ["supabase"]         # a stack of its own, started only here
@@ -403,12 +401,10 @@ shows the tree. A name may not contain `__` or start or end with `_`.
 ```toml
 # .newgit/trackers/runtime-env.toml — outside Git: each user's own .env.local
 audience = "user"
-storage = "local"
 paths = [".env.local"]
 
 # .newgit/trackers/staging-db.toml — one of two trackers filling a role
 audience = "project-devs"
-storage = "remote"
 role = "db"
 priority = 10
 paths = [".env.db"]
@@ -418,7 +414,6 @@ resources = ["staging-tunnel"]
 | key | type | required | default | meaning |
 | --- | --- | --- | --- | --- |
 | `audience` | string | yes | — | who may read it. `public`, `project-devs`, `user` (each user gets their own copy), or `user:<login>`. Only `public` ships in an `export --to` without an explicit `--include`. Where a tracker in Git ships to a remote is `export`'s to say, never its audience's. |
-| `storage` | string | yes | — | `local` or `remote` — where synced state lives. `remote` needs a `[remote]` in `config.toml`; checkpoint sync then pushes the tracker there. |
 | `mount` | string | no | `.` | where the tracker's own root sits inside the parent that defines it (`apps/electron`). `.` is an overlay beside the parent's files. A tracker in Git may be mounted at `.newgit/trackers`, beside `access`, to govern the definitions it claims (see `maintainers`); no other mount may reach into `.git` or `.newgit`. A tracker outside Git may have a mount too; it is never pinned. |
 | `follow` | string | no | `main` | the ref of the tracker's own history that `newgit pull <tracker>` (or `newgit pull`, for every one) brings in. Trackers outside Git ignore it. |
 | `paths` | array of strings | no | `[]` | its claims, relative to the mount, normalized first (`./.env.local` is `.env.local`). `!` excludes (`[".", "!dist/"]`): an excluded path is owned by the longest other claim that reaches it, or by nothing. Must not be absolute, contain `..`, or reach into `.git` or `.newgit` in any case (`.GIT` too). `.` must be a tracker's only claim. May be empty for a tracker that only receives resource deposits (`into_tracker`) or only brings `resources`: such a tracker has nothing in the workspace, so `tracker drop` (and `tracker use` swapping it out of its role) skips the capture, and `tracker list` shows it after the ownership tree with what deposits into it and what it brings. |
@@ -478,7 +473,7 @@ definition says `from = "local-db"`. It brings no resources and requires
 nothing, since those are what make the variants differ, and its `priority`
 is below `local-db`'s and negative, so new instances keep binding what they
 did until someone asks for it (`--use staging-db`, `tracker use`). Its
-audience and storage default to `local-db`'s; the audience may be narrower,
+audience defaults to `local-db`'s; the audience may be narrower,
 never wider. Only a tracker outside Git can be forked yet: every instance
 holds every tracker in Git, so two at one mount would collide. The upstream
 must have something on its `main` (`tracker capture`, then `tracker merge`).
@@ -512,8 +507,10 @@ nothing else (a checkpoint that captured it) still pins a rev.
 
 ### Encrypted trackers
 
-A tracker outside Git with `storage = "remote"` and an audience other than
-`public` is encrypted on this machine before anything of it is sent. There is
+A tracker outside Git syncs to the project's remote whenever there is one:
+each checkpoint pushes what it captured, and `tracker merge` moves its `main`
+there. One with an audience other than `public` is encrypted on this machine
+before anything of it is sent; a `public` one is sent as plaintext. There is
 no opt-out: content a server has to read (a page the remote serves) is
 `public`. Each file is encrypted whole with [age](https://age-encryption.org)
 and committed as an ordinary blob in the tracker's history; capture encrypts,
@@ -668,8 +665,33 @@ putting it in a workspace decrypts, and the workspace always holds plaintext
 - A teammate on a newgit older than this release sees ciphertext in their
   workspace, and a capture of theirs would push plaintext. Everyone sharing
   an encrypted tracker has to upgrade.
-- Trackers in Git, `public` trackers, and trackers kept on this machine
-  (`storage = "local"`) are not encrypted.
+- Trackers in Git and `public` trackers are not encrypted. The first time
+  a `public` tracker's history reaches the remote, newgit says so once.
+- No key, no network: when a tracker cannot be encrypted (nobody in its
+  audience has a key, or the remote is out of reach and this machine never
+  read its audience), `checkpoint` and `undo` still work. It is captured
+  unencrypted on this machine, the checkpoint's sync leaves it out with a
+  warning saying why, and the first checkpoint that can encrypt it does so
+  before sending it. What it committed is held as if it had been encrypted
+  (as is anything a non-`public` tracker commits with no remote, a
+  resource's deposit included), so turning the tracker `public` or
+  committing the files with Git waits for `newgit tracker allow-plaintext`:
+  private content is never made public without it. A deposit-only
+  tracker's files are held under it, as `.newgit/deposits/<tracker>/<file>`
+  (released with `newgit tracker allow-plaintext .newgit/deposits/<tracker>`),
+  never as workspace paths. Someone spawning that
+  checkpoint is told the author's checkpoint did not sync the tracker. A per-user
+  tracker's `tracker merge` works offline too; a shared tracker's `tracker
+  merge` and `tracker pull` need the remote. A remote that says you are
+  someone other than your saved login is not waited out: the capture stays
+  here, and the sync is refused.
+- Every push of a non-`public` tracker's content is checked right before
+  it goes, whatever led to it: unless every file the commits it would send
+  introduce (everything the remote is not known to have) is an age file
+  whose header names exactly the audience's keys, and every recipients
+  record is exactly theirs, the whole push is refused and nothing is sent.
+- No tracker may hold a file at `.newgit/recipients`, where an encrypted
+  rev records its recipients, encrypted or not.
 
 ---
 

@@ -64,21 +64,15 @@ fn setup(temp: &Utf8Path) -> Utf8PathBuf {
     });
     store.write_config(&config).expect("write config");
     for (name, contents) in [
-        (
-            "notes",
-            "audience = \"user\"\nstorage = \"local\"\npaths = [\"docs\"]\n",
-        ),
-        (
-            "extra",
-            "audience = \"user\"\nstorage = \"local\"\npaths = []\npriority = -1\n",
-        ),
+        ("notes", "audience = \"user\"\npaths = [\"docs\"]\n"),
+        ("extra", "audience = \"user\"\npaths = []\npriority = -1\n"),
         (
             "dev-db",
-            "audience = \"user\"\nstorage = \"local\"\npaths = []\nrole = \"db\"\npriority = 1\n",
+            "audience = \"user\"\npaths = []\nrole = \"db\"\npriority = 1\n",
         ),
         (
             "prod-db",
-            "audience = \"user\"\nstorage = \"local\"\npaths = []\nrole = \"db\"\n",
+            "audience = \"user\"\npaths = []\nrole = \"db\"\n",
         ),
     ] {
         std::fs::write(

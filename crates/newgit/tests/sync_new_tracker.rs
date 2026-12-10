@@ -12,15 +12,7 @@ fn a_tracker_the_remote_refuses_is_left_out_and_synced_once_it_is_defined() {
     let fixture = setup(&temp);
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            "site",
-            "--audience",
-            "project-devs",
-            "--storage",
-            "remote",
-        ],
+        &["tracker", "create", "site", "--audience", "project-devs"],
     );
     fixture.ok(&fixture.store, &["tracker", "track", "site", "site"]);
     fixture
@@ -115,15 +107,7 @@ fn a_push_publishes_the_code_that_defines_a_new_tracker() {
     let fixture = setup(&temp);
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            "site",
-            "--audience",
-            "project-devs",
-            "--storage",
-            "remote",
-        ],
+        &["tracker", "create", "site", "--audience", "project-devs"],
     );
     fixture.ok(&fixture.store, &["tracker", "track", "site", "site"]);
     fixture
@@ -166,15 +150,7 @@ fn a_tracker_the_remote_refuses_fails_the_checkpoint_sync() {
     let fixture = setup(&temp);
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            "site",
-            "--audience",
-            "project-devs",
-            "--storage",
-            "remote",
-        ],
+        &["tracker", "create", "site", "--audience", "project-devs"],
     );
     fixture.ok(&fixture.store, &["tracker", "track", "site", "site"]);
     fixture

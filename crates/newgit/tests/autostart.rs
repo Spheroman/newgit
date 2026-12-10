@@ -284,7 +284,7 @@ fn using_a_tracker_again_starts_what_it_brings() {
     write_resource(&store, "db", DB);
     std::fs::write(
         store.paths().trackers.join("local-db.toml"),
-        "audience = \"user\"\nstorage = \"local\"\npaths = [\".db-env\"]\nresources = [\"db\"]\n",
+        "audience = \"user\"\npaths = [\".db-env\"]\nresources = [\"db\"]\n",
     )
     .expect("write tracker");
     let repo = store.paths().project_root.clone();

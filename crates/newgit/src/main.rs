@@ -22,7 +22,7 @@ use newgit_core::source::{RefUpdate, find_repo_root};
 use newgit_core::store::Context;
 use newgit_core::supervisor::StopOutcome;
 use newgit_core::templates::{RESOURCE_TEMPLATES, resource_template, resource_template_names};
-use newgit_core::tracker::{ID_SEPARATOR, ROOT_TRACKER, Storage, TrackerDefinition, tracker_path};
+use newgit_core::tracker::{ID_SEPARATOR, ROOT_TRACKER, TrackerDefinition, tracker_path};
 use newgit_core::{MetadataStore, ProjectConfig};
 
 mod claude_code;
@@ -542,11 +542,6 @@ enum TrackerCommand {
         /// `project-devs`; for a fork, its upstream's, and never wider
         #[arg(long)]
         audience: Option<String>,
-        /// Where synced state lives: `local`, or `remote` (needs a `[remote]`
-        /// in .newgit/config.toml). Default `local`; for a fork, its
-        /// upstream's
-        #[arg(long)]
-        storage: Option<String>,
         /// The role it fills: trackers sharing one are alternatives, and an
         /// instance binds one of them. A fork fills its upstream's; name it
         /// when the upstream has none yet, and both fill it
@@ -1739,6 +1734,7 @@ fn spawn(args: SpawnArgs) -> Result<()> {
                 "endpoint": outcome.branch.remote.as_ref().map(|remote| &remote.endpoint),
                 "remote_warning": outcome.remote_warning,
                 "projection_warning": outcome.projection_warning,
+                "unfetched_warning": outcome.unfetched_warning,
                 "behind": outcome.behind.iter().map(|(tracker, count, follow)| serde_json::json!({
                     "tracker": tracker, "commits": count, "follow": follow,
                 })).collect::<Vec<_>>(),
@@ -1809,6 +1805,9 @@ fn spawn(args: SpawnArgs) -> Result<()> {
     print_left_behind(&outcome.left_behind);
     if let Some(warning) = &outcome.projection_warning {
         println!("  trackers:  the project root's commits were not split ({warning})");
+    }
+    if let Some(warning) = &outcome.unfetched_warning {
+        println!("  trackers:  {warning}");
     }
     for (tracker, count, follow) in &outcome.behind {
         println!(
@@ -3046,7 +3045,6 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
         TrackerCommand::Create {
             name,
             audience,
-            storage,
             role,
             git: false,
             path,
@@ -3080,14 +3078,8 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
                 Err(error) => return Err(error.into()),
             };
             let root = manager.store().paths().project_root.clone();
-            let storage = storage.as_deref().map(parse_storage).transpose()?;
-            let outcome = manager.fork_tracker(
-                &name,
-                &upstream,
-                audience.as_deref(),
-                storage,
-                role.as_deref(),
-            )?;
+            let outcome =
+                manager.fork_tracker(&name, &upstream, audience.as_deref(), role.as_deref())?;
             let upstream = tracker_path(&outcome.upstream);
             println!(
                 "Forked `{upstream}` as `{name}`, a tracker outside Git, at {}",
@@ -3126,7 +3118,7 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
                  bind it with `newgit tracker use {name}` or `spawn --use {name}`",
                 outcome.priority
             );
-            if outcome.storage == Storage::Remote {
+            if manager.remote_link().is_some() {
                 println!(
                     "  remote:    `newgit serve` starts its repo at `{upstream}`'s on its first \
                      sync; newgit.dev's Worker takes its history as uploaded, and only this \
@@ -3140,21 +3132,14 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
         TrackerCommand::Create {
             name,
             audience,
-            storage,
             role,
             git: false,
             ..
         } => {
             let manager = manager_here()?;
             let root = manager.store().paths().project_root.clone();
-            let storage = parse_storage(storage.as_deref().unwrap_or("local"))?;
             let audience = audience.unwrap_or_else(|| "project-devs".to_owned());
-            let outcome = match manager.create_tracker_in_role(
-                &name,
-                &audience,
-                storage,
-                role.as_deref(),
-            ) {
+            let outcome = match manager.create_tracker_in_role(&name, &audience, role.as_deref()) {
                 Ok(outcome) => outcome,
                 Err(newgit_core::NewgitError::AlreadyExists(path)) => {
                     bail!(
@@ -3168,12 +3153,24 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
                 "Created tracker `{name}` at {}",
                 display_path(&root, &outcome.path)
             );
-            if storage == Storage::Remote && audience != "public" {
-                println!(
-                    "  encrypted: its content is encrypted to its audience's SSH keys on GitHub \
-                     before it leaves this machine, so the remote stores ciphertext (file names, \
-                     sizes and commit metadata stay readable)"
-                );
+            match (manager.remote_link(), audience == "public") {
+                (Some(_), true) => println!(
+                    "  plaintext: it is `public`, so its content syncs to the project's remote \
+                     unencrypted, for anyone to read"
+                ),
+                (Some(_), false) => println!(
+                    "  encrypted: its content syncs to the project's remote encrypted to its \
+                     audience's SSH keys on GitHub before it leaves this machine, so the remote \
+                     stores ciphertext (file names, sizes and commit metadata stay readable)"
+                ),
+                (None, true) => println!(
+                    "  local:     it stays on this machine until the project has a remote; then \
+                     it syncs there unencrypted, since it is `public`"
+                ),
+                (None, false) => println!(
+                    "  local:     it stays on this machine until the project has a remote; then \
+                     it syncs there encrypted to its audience's SSH keys on GitHub"
+                ),
             }
             println!("  add paths with: newgit tracker track {name} <path>...");
             println!("  {REFERENCE_POINTER}");
@@ -3291,7 +3288,10 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
                             "parent": definition.parent.as_deref().map(path),
                             "paths": definition.paths,
                             "git": definition.git,
-                            "encrypted": definition.encrypted_to_audience(),
+                            // Only what leaves the machine is encrypted:
+                            // with no remote, nothing does.
+                            "encrypted": definition.encrypted_to_audience()
+                                && manager.remote_link().is_some(),
                             "role": definition.role,
                             "priority": definition.priority,
                             "from": definition.from.as_deref().map(path),
@@ -3435,8 +3435,11 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
                         _ => definition.audience.clone(),
                     };
                     // Said for every tracker whose content is encrypted
-                    // before it leaves this machine (#338).
-                    if definition.encrypted_to_audience() {
+                    // before it leaves this machine (#338); with no remote,
+                    // a tracker outside Git does not leave it.
+                    if !definition.git && manager.remote_link().is_none() {
+                        audience.push_str(", this machine only");
+                    } else if definition.encrypted_to_audience() {
                         audience.push_str(", encrypted");
                     }
                     let mut paths = if definition.owns_everything() {
@@ -3466,28 +3469,20 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
                             newgit_core::tracker::tracker_path(from)
                         ));
                     }
-                    (
-                        name,
-                        in_git.to_owned(),
-                        role,
-                        format!("{:?}", definition.storage).to_lowercase(),
-                        audience,
-                        paths,
-                    )
+                    (name, in_git.to_owned(), role, audience, paths)
                 })
                 .collect();
             let name_width = column_width(rows.iter().map(|r| r.0.len()), "NAME");
             let git_width = column_width(rows.iter().map(|r| r.1.len()), "GIT");
             let role_width = column_width(rows.iter().map(|r| r.2.len()), "ROLE");
-            let storage_width = column_width(rows.iter().map(|r| r.3.len()), "STORAGE");
-            let audience_width = column_width(rows.iter().map(|r| r.4.len()), "AUDIENCE");
+            let audience_width = column_width(rows.iter().map(|r| r.3.len()), "AUDIENCE");
             println!(
-                "{:<name_width$} {:<git_width$} {:<role_width$} {:<storage_width$} {:<audience_width$} PATHS",
-                "NAME", "GIT", "ROLE", "STORAGE", "AUDIENCE"
+                "{:<name_width$} {:<git_width$} {:<role_width$} {:<audience_width$} PATHS",
+                "NAME", "GIT", "ROLE", "AUDIENCE"
             );
-            for (name, in_git, role, storage, audience, paths) in &rows {
+            for (name, in_git, role, audience, paths) in &rows {
                 println!(
-                    "{name:<name_width$} {in_git:<git_width$} {role:<role_width$} {storage:<storage_width$} {audience:<audience_width$} {paths}"
+                    "{name:<name_width$} {in_git:<git_width$} {role:<role_width$} {audience:<audience_width$} {paths}"
                 );
             }
             if let Some(current) = &current {
@@ -5764,14 +5759,6 @@ fn tracker_is_deposit_only(manager: &BranchManager, name: &str) -> bool {
         .tracker_definitions()
         .iter()
         .any(|definition| definition.name == name && definition.paths.is_empty())
-}
-
-fn parse_storage(value: &str) -> Result<Storage> {
-    match value {
-        "local" => Ok(Storage::Local),
-        "remote" => Ok(Storage::Remote),
-        _ => bail!("invalid storage `{value}`; expected local or remote"),
-    }
 }
 
 /// The resources a `tracker drop` (or the drop a `use` made) took down and

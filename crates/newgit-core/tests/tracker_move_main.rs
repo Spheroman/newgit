@@ -23,6 +23,7 @@ fn deposit(repo: &TrackerRepo, dir: &Utf8Path, text: &str, branch: Branch<'_>) -
             branch,
             message: text,
             seal: None,
+            private: false,
         },
     )
     .expect("deposit")

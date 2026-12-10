@@ -7,7 +7,8 @@
 use camino::Utf8Path;
 use newgit_core::tracker::TrackerDefinition;
 
-const BASE: &str = "audience = \"project-devs\"\nstorage = \"local\"\ngit = true\npaths = [\".\"]\nmount = \"env/prod\"\n";
+const BASE: &str =
+    "audience = \"project-devs\"\ngit = true\npaths = [\".\"]\nmount = \"env/prod\"\n";
 
 fn parse(text: &str) -> newgit_core::error::Result<TrackerDefinition> {
     TrackerDefinition::from_text("prod", Utf8Path::new("prod.toml"), text)

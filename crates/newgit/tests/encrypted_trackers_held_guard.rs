@@ -41,10 +41,7 @@ fn held(fixture: &Fixture) -> Vec<String> {
 /// `env` (project-devs, synced) owning `paths`, with `files` written in
 /// `feature-a`, checkpointed and merged.
 fn merged(fixture: &Fixture, paths: &[&str], files: &[&str]) -> Utf8PathBuf {
-    fixture.ok(
-        &fixture.store,
-        &["tracker", "create", "env", "--storage", "remote"],
-    );
+    fixture.ok(&fixture.store, &["tracker", "create", "env"]);
     for path in paths {
         fixture.ok(&fixture.store, &["tracker", "track", "env", path]);
     }
@@ -102,10 +99,7 @@ fn plaintext_on_remote(fixture: &Fixture, needle: &str) -> Vec<String> {
 fn eight_instances_checkpointing_at_once_all_record_their_paths() {
     let (_guard, temp) = tempdir();
     let fixture = setup(&temp);
-    fixture.ok(
-        &fixture.store,
-        &["tracker", "create", "env", "--storage", "remote"],
-    );
+    fixture.ok(&fixture.store, &["tracker", "create", "env"]);
     fixture.ok(&fixture.store, &["tracker", "track", "env", "secrets"]);
     commit_definitions(&fixture, "env");
     let workspaces: Vec<Utf8PathBuf> = (0..8)
@@ -210,15 +204,7 @@ fn a_claim_in_another_case_is_the_same_held_path() {
     std::fs::remove_file(definition_dir(&fixture).join("env.toml")).expect("rm");
     fixture.ok(
         &fixture.store,
-        &[
-            "tracker",
-            "create",
-            "open",
-            "--storage",
-            "remote",
-            "--audience",
-            "public",
-        ],
+        &["tracker", "create", "open", "--audience", "public"],
     );
     fixture.ok(&fixture.store, &["tracker", "track", "open", ".ENV.SHARED"]);
     commit_definitions(&fixture, "env replaced by open, public, in capitals");

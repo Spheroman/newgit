@@ -23,7 +23,6 @@ use newgit_core::config::WorkspaceSection;
 use newgit_core::error::NewgitError;
 use newgit_core::manager::{BranchManager, ResourceBindOutcome, UndoOptions};
 use newgit_core::store::MetadataStore;
-use newgit_core::tracker::Storage;
 
 const CONFIG: &str = "API_URL=http://127.0.0.1:54321\n";
 const DB: &str = "DB_URL=postgres://127.0.0.1:54322\n";
@@ -139,7 +138,7 @@ fn setup(
     let mut manager = BranchManager::open(store).expect("manager");
     if owner == Owner::Tracker {
         manager
-            .create_tracker("env", "user", Storage::Local)
+            .create_tracker("env", "user")
             .expect("create tracker");
         manager
             .track_paths("env", &[Utf8PathBuf::from("config/app.env")])

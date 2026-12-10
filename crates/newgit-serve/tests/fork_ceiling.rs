@@ -36,23 +36,14 @@ fn audiences_nest_public_then_members_then_one_user() {
 #[test]
 fn a_fork_wider_than_its_upstream_is_read_with_its_upstreams_audience() {
     let mut read = facts(&[
-        (
-            "local-db",
-            "audience = \"user:jack\"\nstorage = \"remote\"\n",
-        ),
-        (
-            "staging-db",
-            "audience = \"public\"\nstorage = \"remote\"\nfrom = \"local-db\"\n",
-        ),
+        ("local-db", "audience = \"user:jack\"\n"),
+        ("staging-db", "audience = \"public\"\nfrom = \"local-db\"\n"),
         // A fork of the fork, held in turn.
         (
             "demo-db",
-            "audience = \"project-devs\"\nstorage = \"remote\"\nfrom = \"staging-db\"\n",
+            "audience = \"project-devs\"\nfrom = \"staging-db\"\n",
         ),
-        (
-            "mine",
-            "audience = \"user:jack\"\nstorage = \"remote\"\nfrom = \"local-db\"\n",
-        ),
+        ("mine", "audience = \"user:jack\"\nfrom = \"local-db\"\n"),
     ]);
     cap_forks(&mut read);
     let jack = Audience::Named("jack".into());
@@ -72,10 +63,7 @@ fn a_fork_wider_than_its_upstream_is_read_with_its_upstreams_audience() {
 
 #[test]
 fn a_fork_whose_upstream_is_not_defined_is_not_defined_either() {
-    let mut read = facts(&[(
-        "staging-db",
-        "audience = \"public\"\nstorage = \"remote\"\nfrom = \"gone\"\n",
-    )]);
+    let mut read = facts(&[("staging-db", "audience = \"public\"\nfrom = \"gone\"\n")]);
     cap_forks(&mut read);
     assert!(!read.contains_key("staging-db"));
 }

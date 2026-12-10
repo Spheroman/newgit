@@ -20,10 +20,7 @@ fn env_repo(fixture: &Fixture) -> Utf8PathBuf {
 /// `env` (project-devs, synced) owning `files`, and `feature-a` with the
 /// secret in each, checkpointed.
 fn checkpointed(fixture: &Fixture, tracker: &str, files: &[&str]) -> Utf8PathBuf {
-    fixture.ok(
-        &fixture.store,
-        &["tracker", "create", tracker, "--storage", "remote"],
-    );
+    fixture.ok(&fixture.store, &["tracker", "create", tracker]);
     for file in files {
         fixture.ok(&fixture.store, &["tracker", "track", tracker, file]);
     }
@@ -222,10 +219,7 @@ fn members_add_failing_partway_names_what_was_and_was_not_reencrypted() {
     let workspace = checkpointed(&fixture, "env", &[".env.shared"]);
     fixture.ok(&workspace, &["tracker", "merge", "env"]);
 
-    fixture.ok(
-        &fixture.store,
-        &["tracker", "create", "env2", "--storage", "remote"],
-    );
+    fixture.ok(&fixture.store, &["tracker", "create", "env2"]);
     fixture.ok(&fixture.store, &["tracker", "track", "env2", ".env.two"]);
     git(&fixture.store, &["add", "-A"]);
     git(&fixture.store, &["commit", "-q", "-m", "env2"]);

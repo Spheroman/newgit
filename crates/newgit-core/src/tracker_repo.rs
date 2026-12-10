@@ -96,6 +96,10 @@ pub struct TrackerRepo {
     tracker: String,
     /// Reads sealed blobs back (see [`crate::crypt`]).
     reader: Reader,
+    /// A deposit-only tracker's (one that owns no workspace paths, filled
+    /// by a resource's `into_tracker`): its files are not workspace paths,
+    /// so they are held under the tracker ([`Self::held_key`]).
+    deposit_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +120,12 @@ pub struct CaptureAt<'a> {
     /// Encrypt every file to these recipients (a tracker encrypted to its
     /// audience, #338), or `None` to store plaintext.
     pub seal: Option<&'a Recipients>,
+    /// The tracker's audience is not `public`: whatever is committed is
+    /// held ([`held_sealed`]) as if encrypted, even when it is stored in
+    /// plaintext here (no remote, offline, no key), since encrypted was the
+    /// intent. Recorded from the files actually committed, so a deposit
+    /// (which owns no paths) is held as an owned capture is.
+    pub private: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +156,29 @@ impl TrackerRepo {
             checkouts: checkouts.join(tracker),
             tracker: tracker.to_owned(),
             reader: Reader::for_store(git_dir),
+            deposit_only: false,
+        }
+    }
+
+    /// This lane is a deposit-only tracker's ([`Self::held_key`]).
+    #[must_use]
+    pub fn deposit_only(mut self, deposit_only: bool) -> Self {
+        self.deposit_only = deposit_only;
+        self
+    }
+
+    /// What a file of this lane is held as ([`held_sealed`]): its workspace
+    /// path, or, for a deposit-only tracker, whose files are named after
+    /// whatever a resource wrote (a `README.md` as likely as anything),
+    /// `.newgit/deposits/<tracker>/<file>`, under `.newgit`, which newgit
+    /// owns, so it never collides with a workspace file.
+    /// `newgit tracker allow-plaintext .newgit/deposits/<tracker>` releases
+    /// them all.
+    pub fn held_key(&self, path: &str) -> String {
+        if self.deposit_only {
+            deposit_key(&self.tracker, path)
+        } else {
+            path.to_owned()
         }
     }
 
@@ -264,8 +297,10 @@ impl TrackerRepo {
     }
 
     /// Every path the commits of `rev` a remote with everything behind
-    /// `known` lacks add or change: where a send of a tracker stored in
-    /// plaintext puts content. One `git log`, no blob read.
+    /// `known` lacks add or change, as the lane names it: where a send of a
+    /// tracker stored in plaintext puts content. Judged against the held
+    /// paths either way ([`HeldSealed::held_as`]), since the tracker may not
+    /// be what it was when they were held. One `git log`, no blob read.
     pub fn unsent_paths(&self, rev: &str, known: &[String]) -> Result<Vec<String>> {
         let revs = self.unsent_revs(rev, known)?;
         let log = git_stdin(
@@ -349,8 +384,7 @@ impl TrackerRepo {
             let (Some(mode), Some(oid)) = (fields.get(1), fields.get(3)) else {
                 continue;
             };
-            if path == RECIPIENTS_PATH
-                || *mode == "120000"
+            if *mode == "120000"
                 || *mode == "000000"
                 || !seen.insert(((*oid).to_owned(), current.clone()))
             {
@@ -361,10 +395,29 @@ impl TrackerRepo {
         let oids: Vec<String> = introduced.iter().map(|(_, _, oid)| oid.clone()).collect();
         let headers = self.headers(&oids)?;
         for (commit, path, oid) in &introduced {
+            let at = format!("`{path}` at {}", short(commit));
+            // A blob that cannot be read is not known to be ciphertext.
             let Some(bytes) = headers.get(oid) else {
+                out.plaintext
+                    .get_or_insert_with(|| format!("{at} (unreadable)"));
+                out.bad.insert(commit.clone());
                 continue;
             };
-            let at = format!("`{path}` at {}", short(commit));
+            // The record is plaintext by design, so it is judged as one:
+            // exactly what newgit writes for these recipients, or at least
+            // a well-formed record. Anything else at its path is a file.
+            if path == RECIPIENTS_PATH {
+                if !Recipients::is_record(bytes) {
+                    out.plaintext.get_or_insert_with(|| at.clone());
+                    out.bad.insert(commit.clone());
+                } else if let Some(recipients) = recipients
+                    && bytes.as_slice() != recipients.to_text().as_bytes()
+                {
+                    out.stale.get_or_insert(at);
+                    out.bad.insert(commit.clone());
+                }
+                continue;
+            }
             if !crate::crypt::is_age(bytes) {
                 out.plaintext.get_or_insert_with(|| at.clone());
                 out.bad.insert(commit.clone());
@@ -776,6 +829,7 @@ impl TrackerRepo {
                 branch,
                 message,
                 seal: Some(seal),
+                private: true,
             },
         )
     }
@@ -967,14 +1021,15 @@ impl TrackerRepo {
         files: &[(Utf8PathBuf, Utf8PathBuf)],
         at: CaptureAt<'_>,
     ) -> Result<CaptureOutcome> {
-        if at.seal.is_some()
-            && files
-                .iter()
-                .any(|(relative, _)| relative.as_str() == RECIPIENTS_PATH)
+        // Encrypted or not: a plaintext rev may be encrypted later, and a
+        // file there would pass for the record (#538).
+        if files
+            .iter()
+            .any(|(relative, _)| relative.as_str() == RECIPIENTS_PATH)
         {
             return Err(self.encryption(format!(
                 "`{RECIPIENTS_PATH}` is where an encrypted rev records its recipients, so it \
-                 cannot be one of its files"
+                 cannot be one of a tracker's files"
             )));
         }
         // Decide every entry before writing anything, so a refused link
@@ -1170,11 +1225,12 @@ impl TrackerRepo {
         };
         // Recorded before anything names the commit: a failure here leaves
         // no pin and no branch moved, only an unreferenced commit.
-        if at.seal.is_some() {
-            note_held_sealed(
-                &self.git_dir,
-                files.iter().map(|(relative, _)| relative.as_str()),
-            )?;
+        if at.seal.is_some() || at.private {
+            let held: Vec<String> = files
+                .iter()
+                .map(|(relative, _)| self.held_key(relative.as_str()))
+                .collect();
+            note_held_sealed(&self.git_dir, held.iter().map(String::as_str))?;
         }
         let rev = short(&commit);
         git(&self.git_dir, &["update-ref", &self.pin_ref(&rev), &commit])?;
@@ -1373,7 +1429,8 @@ impl TrackerRepo {
             out.push((file.clone(), mode.clone(), bytes));
         }
         // Its plaintext is about to be on this machine, at these paths.
-        note_held_sealed(&self.git_dir, files.iter().map(String::as_str))?;
+        let held: Vec<String> = files.iter().map(|file| self.held_key(file)).collect();
+        note_held_sealed(&self.git_dir, held.iter().map(String::as_str))?;
         Ok(Planned::Sealed(out))
     }
 
@@ -1794,6 +1851,14 @@ pub fn fold_path(path: &str) -> String {
 
 /// Every workspace path this machine holds back from being stored
 /// unencrypted, as first recorded; compared case-folded ([`fold_path`]).
+/// Where a deposit-only tracker's files are held ([`TrackerRepo::held_key`]).
+pub const DEPOSITS_HELD: &str = ".newgit/deposits";
+
+/// What `path` of `tracker` is held as while the tracker is deposit-only.
+pub fn deposit_key(tracker: &str, path: &str) -> String {
+    format!("{DEPOSITS_HELD}/{tracker}/{path}")
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct HeldSealed {
     paths: std::collections::BTreeSet<String>,
@@ -1809,6 +1874,19 @@ impl HeldSealed {
     /// Whether `path`, however it is cased, is held.
     pub fn holds(&self, path: &str) -> bool {
         self.folded.contains(&fold_path(path))
+    }
+
+    /// What `path` of `tracker` is held as, if it is: the path itself, or
+    /// its key as a deposit-only tracker's file ([`deposit_key`]). Either
+    /// way, whatever the tracker is now: one deposit-only when it was held
+    /// may own workspace paths since, and the other way round, in a single
+    /// change to its definition. What `allow-plaintext` has to be given.
+    pub fn held_as(&self, tracker: Option<&str>, path: &str) -> Option<String> {
+        if self.holds(path) {
+            return Some(path.to_owned());
+        }
+        let key = deposit_key(tracker?, path);
+        self.holds(&key).then_some(key)
     }
 
     pub fn is_empty(&self) -> bool {
