@@ -980,7 +980,7 @@ impl BranchManager {
             }
             // The store's copy a restore moved in goes back first, or the
             // saved copy would strand the project's last one.
-            caches.extend(self.recover_caches(&workspace));
+            caches.extend(self.recover_caches_before_saving(&workspace));
             self.save_aside(
                 &branch,
                 "interrupted-restore",
@@ -1034,7 +1034,7 @@ impl BranchManager {
                 // marker's directory) may have written there while it ran.
                 let back = (|| -> Result<()> {
                     if workspace.exists() && !crate::materializer::is_evicted_stub(&workspace) {
-                        self.recover_caches(&workspace);
+                        self.recover_caches_before_saving(&workspace);
                         self.save_aside(
                             &branch,
                             "restore-failed",

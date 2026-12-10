@@ -832,8 +832,11 @@ can be rebuilt, so a folder you tag yourself goes the same way, and the
 output says the tag is why. When no other workspace of the project has
 that path, it is moved into `.newgit/caches/` instead of deleted, so the
 project's last copy survives; where the store already has one, it keeps
-that one and this copy is dropped, saying why. Only a directory Git
-ignores counts, not one whose tag file alone it ignores. A cache is a
+that one and this copy is dropped, saying why. A tagged directory is a
+cache only if it holds no work: no tracked file, and no untracked file Git
+does not ignore, whatever the rules say of its tag. newgit never deletes
+a last copy: a workspace `cleanup` deletes, or a spawn that failed, has
+its caches put away first. A cache is a
 cache even where a resource also declares it `disposable`. `spawn` and
 `start` fill a missing cache
 before anything runs in the workspace: the copy in `.newgit/caches/` is

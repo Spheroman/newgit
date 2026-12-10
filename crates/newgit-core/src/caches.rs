@@ -109,14 +109,16 @@ pub fn tracker_owned(trackers: &[TrackerDefinition], path: &Utf8Path) -> bool {
             .any(|definition| definition.paths.iter().any(|claim| claim.starts_with(path)))
 }
 
-/// A name asked of Git beside the tag, which no directory holds: a cache's
-/// directory is ignored only when both are, not just its tag file (a
-/// `.gitignore` naming `CACHEDIR.TAG` ignores the file alone).
-const PROBE: &str = ".newgit-probe";
-
 /// The file in a `.<workspace>.seeding` directory that says newgit made it,
-/// so cleanup deletes only what it provably made.
+/// so cleanup deletes only what it provably made. It holds the cache's
+/// path in the workspace, so cleanup can keep the clone if it is the last
+/// copy.
 pub const SEEDING_MARKER: &str = ".newgit-seeding";
+
+/// Why a cache is dropped when another copy of it is kept: deleting it
+/// loses nothing.
+pub const HELD_ELSEWHERE: &str = "another workspace has one";
+pub const ALREADY_STORED: &str = "the store already has one";
 
 /// The caches among the directories in `root`'s top [`DEPTH`] levels, by
 /// path in `root`: each directory's name listed and checked for a tag,
@@ -164,15 +166,62 @@ fn near_top(root: &Utf8Path, rules: &NotCaches<'_>) -> Vec<Utf8PathBuf> {
 }
 
 /// The caches in `workspace` an eviction or a remove drops: those within
-/// [`DEPTH`] levels that `rules` allows and that the workspace's Git
-/// ignores. One Git could not be asked about is not one.
+/// [`DEPTH`] levels that `rules` allows and that hold no work
+/// ([`holding_work`]), so everything in them is ignored.
 pub fn find(workspace: &Utf8Path, rules: &NotCaches<'_>) -> Vec<Utf8PathBuf> {
     let found = near_top(workspace, rules);
-    let answer = ignored_in(workspace, found.iter().map(Utf8PathBuf::as_path).collect());
+    let work = holding_work(workspace, &found);
     found
         .into_iter()
-        .filter(|path| answer.ignored.contains(path))
+        .filter(|path| !work.contains(path))
         .collect()
+}
+
+/// Which of `paths` in the repository `repo` hold work: a tracked file, or
+/// an untracked one Git does not ignore. A tagged directory is a cache only
+/// when it holds neither, so whatever ignore rules say of its tag (`notes/*`
+/// with `!notes/draft.md`, or `CACHEDIR.TAG` by name), a file that `git add
+/// -A` would take keeps it from being one. Asked once; when that fails,
+/// each path alone, and one Git cannot be asked about holds work.
+fn holding_work(repo: &Utf8Path, paths: &[Utf8PathBuf]) -> BTreeSet<Utf8PathBuf> {
+    let ask = |paths: &[Utf8PathBuf]| -> Result<BTreeSet<Utf8PathBuf>, String> {
+        let output = crate::git::command()
+            .args(["--literal-pathspecs", "-C", repo.as_str()])
+            .args([
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "--",
+            ])
+            .args(paths.iter().map(|path| path.as_str()))
+            .output()
+            .map_err(|error| format!("`git ls-files` did not run ({error})"))?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
+        let listed = String::from_utf8_lossy(&output.stdout).into_owned();
+        Ok(paths
+            .iter()
+            .filter(|path| {
+                listed
+                    .split('\0')
+                    .any(|file| !file.is_empty() && Utf8Path::new(file).starts_with(path))
+            })
+            .cloned()
+            .collect())
+    };
+    if paths.is_empty() {
+        return BTreeSet::new();
+    }
+    ask(paths).unwrap_or_else(|_| {
+        paths
+            .iter()
+            .filter(|path| ask(std::slice::from_ref(path)).map_or(true, |work| !work.is_empty()))
+            .cloned()
+            .collect()
+    })
 }
 
 /// The caches in the cache store `store`, by their workspace path.
@@ -241,8 +290,9 @@ fn ignored_in(workspace: &Utf8Path, paths: BTreeSet<&Utf8Path>) -> Answer {
 }
 
 /// One `git check-ignore --stdin` in `workspace`, asking of each of
-/// `paths` its tag and [`PROBE`]: the paths both are ignored for. An error
-/// is what Git said when it failed.
+/// `paths` its tag: the paths it is ignored for, where the directory would
+/// be made. That everything in the directory is ignored is asked where it
+/// is ([`holding_work`]). An error is what Git said when it failed.
 fn check_ignore(
     workspace: &Utf8Path,
     paths: &[&Utf8Path],
@@ -259,7 +309,7 @@ fn check_ignore(
     // matches before the directory exists here.
     let input: Vec<u8> = paths
         .iter()
-        .flat_map(|path| format!("{}\0{}\0", path.join(TAG), path.join(PROBE)).into_bytes())
+        .flat_map(|path| format!("{}\0", path.join(TAG)).into_bytes())
         .collect();
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(&input);
@@ -280,9 +330,7 @@ fn check_ignore(
         .collect();
     Ok(paths
         .iter()
-        .filter(|path| {
-            said.contains(path.join(TAG).as_str()) && said.contains(path.join(PROBE).as_str())
-        })
+        .filter(|path| said.contains(path.join(TAG).as_str()))
         .map(|path| path.to_path_buf())
         .collect())
 }
@@ -380,7 +428,7 @@ impl CacheStore {
     pub fn put(&self, path: &Utf8Path, from: &Utf8Path) -> Result<(), String> {
         for stored in in_store(&self.dir) {
             if stored == path {
-                return Err("the store already has one".to_owned());
+                return Err(ALREADY_STORED.to_owned());
             }
             if path.starts_with(&stored) {
                 return Err(format!("the store holds `{stored}`, which contains it"));
@@ -455,8 +503,17 @@ impl CacheStore {
                 .map_err(|error| format!("{parent} could not be made ({error})"))?;
         }
         std::fs::rename(&from, to)
-            .map(|()| true)
-            .map_err(|error| format!("it could not be moved out of the cache store ({error})"))
+            .map_err(|error| format!("it could not be moved out of the cache store ({error})"))?;
+        // The directories it sat in go too, up to the store's own, or a
+        // later copy of one of them would find a directory in its way.
+        let mut parent = from.parent();
+        while let Some(dir) = parent.filter(|dir| *dir != self.dir && dir.starts_with(&self.dir)) {
+            if std::fs::remove_dir(dir).is_err() {
+                break;
+            }
+            parent = dir.parent();
+        }
+        Ok(true)
     }
 }
 
@@ -540,13 +597,16 @@ pub fn seed(
     rules: &NotCaches<'_>,
 ) -> Vec<CacheChange> {
     use rayon::prelude::*;
-    let found: Vec<(Utf8PathBuf, Utf8PathBuf)> = siblings
+    // (the sibling, its copy, the path): a sibling's tagged directories,
+    // found without Git; whether one holds work is asked only of the copy
+    // chosen.
+    let found: Vec<(&Utf8PathBuf, Utf8PathBuf, Utf8PathBuf)> = siblings
         .par_iter()
         .filter(|sibling| *sibling != workspace)
         .flat_map(|sibling| {
             near_top(sibling, rules)
                 .into_iter()
-                .map(|path| (sibling.join(&path), path))
+                .map(|path| (sibling, sibling.join(&path), path))
                 .collect::<Vec<_>>()
         })
         .collect();
@@ -557,21 +617,22 @@ pub fn seed(
     let wanted = |path: &Utf8Path| std::fs::symlink_metadata(workspace.join(path)).is_err();
     let candidates: BTreeSet<&Utf8Path> = found
         .iter()
-        .map(|(_, path)| path.as_path())
+        .map(|(_, _, path)| path.as_path())
         .chain(stored.iter().map(Utf8PathBuf::as_path))
         .filter(|path| wanted(path))
         .collect();
     if candidates.is_empty() {
         return Vec::new();
     }
-    let mut newest: BTreeMap<Utf8PathBuf, (Utf8PathBuf, SystemTime)> = BTreeMap::new();
-    for (source, path) in &found {
+    let mut newest: BTreeMap<Utf8PathBuf, (&Utf8PathBuf, Utf8PathBuf, SystemTime)> =
+        BTreeMap::new();
+    for (sibling, source, path) in &found {
         if !seedable(source) {
             continue;
         }
         let modified = last_modified(source);
-        if newest.get(path).is_none_or(|(_, seen)| modified > *seen) {
-            newest.insert(path.clone(), (source.clone(), modified));
+        if newest.get(path).is_none_or(|(_, _, seen)| modified > *seen) {
+            newest.insert(path.clone(), (sibling, source.clone(), modified));
         }
     }
     let answer = ignored_in(workspace, candidates.clone());
@@ -583,7 +644,7 @@ pub fn seed(
             what: CacheWhat::NotSeeded {
                 from: newest
                     .get(path)
-                    .map_or_else(|| store.dir.join(path), |(from, _)| from.clone()),
+                    .map_or_else(|| store.dir.join(path), |(_, from, _)| from.clone()),
                 why: format!("Git could not say whether it is ignored here: {why}"),
             },
         })
@@ -627,10 +688,12 @@ pub fn seed(
                 }
             }
         }
-        let Some((from, _)) = newest.get(path) else {
+        let Some((sibling, from, _)) = newest.get(path) else {
             continue;
         };
-        if !wanted(path) {
+        // Not a cache where it is, but someone's directory with a tag: a
+        // file in it is tracked, or untracked and not ignored.
+        if !wanted(path) || !holding_work(sibling, &[path.to_path_buf()]).is_empty() {
             continue;
         }
         // The clone is made in a directory of newgit's own beside the
@@ -651,7 +714,7 @@ pub fn seed(
                     .map_err(|error| format!("{staging} could not be cleared ({error})"))?;
             }
             std::fs::create_dir(&staging)
-                .and_then(|()| std::fs::write(staging.join(SEEDING_MARKER), "newgit\n"))
+                .and_then(|()| std::fs::write(staging.join(SEEDING_MARKER), path.as_str()))
                 .map_err(|error| format!("{staging} could not be made ({error})"))?;
             clone_cache(from, &clone)?;
             if let Some(parent) = target.parent() {

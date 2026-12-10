@@ -67,7 +67,21 @@ impl BranchManager {
         root: &Utf8Path,
         paths: &[Utf8PathBuf],
     ) -> Vec<CacheChange> {
-        if paths.is_empty() {
+        let items: Vec<(Utf8PathBuf, Utf8PathBuf)> = paths
+            .iter()
+            .map(|path| (path.clone(), root.join(path)))
+            .collect();
+        self.put_away(root, &items)
+    }
+
+    /// [`Self::put_away_caches`] for caches given as (path in a workspace,
+    /// where the copy is now), all from under `root`.
+    pub(super) fn put_away(
+        &self,
+        root: &Utf8Path,
+        items: &[(Utf8PathBuf, Utf8PathBuf)],
+    ) -> Vec<CacheChange> {
+        if items.is_empty() {
             return Vec::new();
         }
         let store = self.cache_store();
@@ -83,19 +97,18 @@ impl BranchManager {
             // `start` left its copy there ([`Self::recover_caches`]).
             .filter(|other| other != root)
             .collect();
-        paths
+        items
             .iter()
-            .map(|path| {
-                let from = root.join(path);
+            .map(|(path, from)| {
                 let held = workspaces
                     .iter()
                     .any(|other| crate::caches::is_cache(&other.join(path)));
                 let put = if held {
-                    Err("another workspace has one".to_owned())
-                } else if !crate::caches::seedable(&from) {
+                    Err(crate::caches::HELD_ELSEWHERE.to_owned())
+                } else if !crate::caches::seedable(from) {
                     Err("a venv names its own path, so it is never stored".to_owned())
                 } else {
-                    store.put(path, &from)
+                    store.put(path, from)
                 };
                 CacheChange {
                     path: path.clone(),
@@ -106,6 +119,36 @@ impl BranchManager {
                 }
             })
             .collect()
+    }
+
+    /// The caches of `root`, which is about to be saved aside, put away
+    /// ([`Self::recover_caches`]); and those dropped because another copy is
+    /// kept deleted from it, so the saved copy holds only what is the
+    /// user's.
+    pub(super) fn recover_caches_before_saving(&self, root: &Utf8Path) -> Vec<CacheChange> {
+        let changes = self.recover_caches(root);
+        for change in &changes {
+            if let CacheWhat::Dropped { why } = &change.what
+                && (why == crate::caches::HELD_ELSEWHERE || why == crate::caches::ALREADY_STORED)
+            {
+                let _ = crate::evict::delete_tree(&root.join(&change.path));
+            }
+        }
+        changes
+    }
+
+    /// The clone a seeding cut short left in `dir` (`.<workspace>.seeding`,
+    /// marked), put away as a last copy would be, before `dir` is deleted.
+    pub(super) fn recover_seeding_clone(&self, dir: &Utf8Path) {
+        let Ok(path) = std::fs::read_to_string(dir.join(crate::caches::SEEDING_MARKER)) else {
+            return;
+        };
+        let path = Utf8PathBuf::from(path.trim());
+        let clone = dir.join("clone");
+        if path.as_str().is_empty() || path.is_absolute() || !crate::caches::is_cache(&clone) {
+            return;
+        }
+        self.put_away(dir, &[(path, clone)]);
     }
 
     /// The caches in `root`, put away as [`Self::put_away_caches`] does,

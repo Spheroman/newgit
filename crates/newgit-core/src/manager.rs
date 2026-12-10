@@ -4329,8 +4329,6 @@ impl BranchManager {
         // -A`, can commit into source history.
         self.ensure_workspace_excludes(&branch)?;
         self.ensure_workspace_push(&branch)?;
-        // Before any `prepare` or autostart runs in it.
-        let caches = self.seed_caches(&branch);
 
         let mut tracker_outcomes = Vec::new();
         for definition in &self.trackers {
@@ -4359,6 +4357,10 @@ impl BranchManager {
         // given are claimed by writing them into this record, before their
         // `prepare` runs (see `claim_ports`).
         let record_path = self.store.create_branch_record(&branch)?;
+        // After the record, so a cache moved out of the store sits in a
+        // workspace newgit knows of, whatever happens next; before any
+        // `prepare` or autostart runs in it.
+        let caches = self.seed_caches(&branch);
         let resource_outcomes = self.bind_resources(&mut branch)?;
         self.store.save_branch_record(&branch)?;
         let started = if autostart {
@@ -10221,13 +10223,16 @@ impl BranchManager {
                 if lock.as_ref().is_some_and(|lock| lock.try_lock().is_err()) {
                     continue;
                 }
-                // A workspace an eviction or a remove moved aside and was
-                // cut short before deleting: a build cache in it may be the
-                // project's last copy.
+                // newgit never deletes the last copy of a build cache: any
+                // workspace it deletes (a spawn that failed, an eviction or
+                // a remove cut short after its move aside) has its caches
+                // put away first, and so does a seeding's clone.
                 if orphan
                     .file_name()
-                    .is_some_and(|name| name.ends_with(".evicting"))
+                    .is_some_and(|name| name.ends_with(".seeding"))
                 {
+                    self.recover_seeding_clone(&orphan);
+                } else if !template {
                     self.recover_caches(&orphan);
                 }
                 std::fs::remove_dir_all(&orphan)

@@ -1525,9 +1525,14 @@ the stored one kept: the store is emptied by seeding, so this is rare,
 and a slightly older copy is as good. A workspace an eviction or a
 remove moved aside and was cut short before deleting has its caches put
 away by the next command that finds it, as does one an interrupted or
-failed `start` left at the path. Only a directory Git ignores is a
-cache, not one whose tag file alone is ignored, and a cache is a cache
-even where a resource declares it `disposable`. `spawn` and `start` fill each missing cache
+failed `start` left at the path. A tagged directory is a cache only
+if it holds no work (`git ls-files --cached --others --exclude-standard`
+lists nothing in it), asked where it is: in the workspace that goes, and
+in the one sibling chosen to clone from, so finding caches stays free of
+Git. A cache is a cache even where a resource declares it `disposable`.
+`spawn` fills caches only once its record is written, and `cleanup` puts
+away the caches of any workspace it deletes, so newgit never deletes a
+last copy. `spawn` and `start` fill each missing cache
 under the instance's lock and before any `prepare` or autostart, so
 nothing sees half a cache: the store's copy is moved in, so the store
 holds only copies no workspace has; otherwise the freshest copy in the
