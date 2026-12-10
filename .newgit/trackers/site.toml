@@ -1,3 +1,2 @@
 audience = "public"
-storage = "remote"
 paths = ["remote/site"]

@@ -59,9 +59,4 @@
 
   A definition that still says `storage` loads and the key is dropped,
   because every commit made before now carries it and compose and split
-  read definitions out of history. This repository's own
-  `.newgit/trackers/*.toml` still say `storage` for now: newgit 0.11.0
-  requires the key, so removing it before everyone runs a newgit that
-  ignores it would leave older clients unable to read the definitions (or
-  push this branch). A follow-up removes it from those seven files once the
-  installed newgit is built from a `main` with this change.
+  read definitions out of history.
