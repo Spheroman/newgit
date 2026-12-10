@@ -9365,12 +9365,20 @@ impl BranchManager {
             _ => None,
         };
 
-        let caches = self.put_away_caches(&branch, &branch.workspace_path, &keep.caches);
+        // Moved aside first, as an eviction does: whether a cache is the
+        // project's last copy is decided once this workspace no longer holds
+        // it, so a remove beside it does not count on this one's.
+        let mut caches = self.clear_trash(&branch)?;
+        let trash = self.evict_trash(&branch);
+        if std::fs::symlink_metadata(&branch.workspace_path).is_ok() {
+            std::fs::rename(&branch.workspace_path, &trash)
+                .map_err(|source| NewgitError::io(&branch.workspace_path, source))?;
+            caches.extend(self.put_away_caches(&trash, &keep.caches));
+        }
         self.materializer().remove(&branch)?;
         // What an eviction kept of its Git, and a workspace it left half
         // deleted.
         crate::evict::clear_saved(self.source.root(), &branch.slug)?;
-        let trash = self.evict_trash(&branch);
         if std::fs::symlink_metadata(&trash).is_ok() {
             crate::evict::delete_tree(&trash).map_err(|source| NewgitError::io(trash, source))?;
         }
@@ -10195,10 +10203,9 @@ impl BranchManager {
             if !dry_run {
                 // A template a spawn is cloning from holds its lock, and
                 // stays until the next cleanup.
-                let template = orphan.file_name().is_some_and(|name| {
-                    name == SOURCE_TEMPLATE_DIR
-                        || name.starts_with(crate::materializer::SPARSE_TEMPLATE_PREFIX)
-                });
+                let template = orphan
+                    .file_name()
+                    .is_some_and(crate::materializer::is_template_name);
                 let lock = template
                     .then(|| {
                         std::fs::File::open(crate::materializer::template_lock(
@@ -10211,15 +10218,33 @@ impl BranchManager {
                 if lock.as_ref().is_some_and(|lock| lock.try_lock().is_err()) {
                     continue;
                 }
+                // A workspace an eviction or a remove moved aside and was
+                // cut short before deleting: a build cache in it may be the
+                // project's last copy.
+                if orphan
+                    .file_name()
+                    .is_some_and(|name| name.ends_with(".evicting"))
+                {
+                    self.recover_caches(&orphan);
+                }
                 std::fs::remove_dir_all(&orphan)
                     .map_err(|source| NewgitError::io(&orphan, source))?;
             }
             outcome.orphan_workspaces.push(orphan);
         }
+        for stray in crate::cleanup::stray_files(&workspace_root, &claimed)? {
+            if !dry_run {
+                std::fs::remove_file(&stray).map_err(|source| NewgitError::io(&stray, source))?;
+            }
+            outcome.stray_files.push(stray);
+        }
         // The last copies of build caches go with the archived checkpoints,
         // or once no instance is left to want them.
         if !dry_run && (archived == ArchivedCheckpoints::Purge || live.is_empty()) {
             let _ = crate::evict::delete_tree(&self.store.paths().metadata_root.join("caches"));
+        } else if !dry_run && self.store.paths().metadata_root.join("caches").exists() {
+            // Finishes a swap of a stored copy a crash cut short.
+            drop(self.cache_store().lock());
         }
 
         // Stale pid numbers: retired to `stopped` in place, not removed —

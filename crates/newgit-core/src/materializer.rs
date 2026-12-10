@@ -36,6 +36,12 @@ pub fn template_lock(project_root: &Utf8Path, template: &Utf8Path) -> Utf8PathBu
 /// What a sparse template's directory name starts with.
 pub const SPARSE_TEMPLATE_PREFIX: &str = ".source-template-";
 
+/// Whether `name`, under the workspace root, is a template's: the full
+/// one or a sparse one.
+pub fn is_template_name(name: &str) -> bool {
+    name == SOURCE_TEMPLATE_DIR || name.starts_with(SPARSE_TEMPLATE_PREFIX)
+}
+
 /// The template for workspaces with sparse patterns `sparse`, beside the full
 /// one at `template`: `template` itself when they leave nothing out. One per
 /// binding, since cloning a template is one call and leaving 29,000 files out

@@ -1512,13 +1512,21 @@ A build cache, an ignored directory holding a `CACHEDIR.TAG`
 dropped with no declaration. The tag only means "don't back this up", so
 it is not trusted to mean "safe to copy elsewhere": a venv (`pyvenv.cfg`)
 is never cloned, and a tagged directory with a `.git` in its top levels
-is not a cache. The project never throws away its last copy: one no other
-workspace holds moves (a rename) into `.newgit/caches/`. `spawn` and
-`start` clone each missing cache from the freshest copy in the other
-workspaces or that store, copy-on-write (`clonefile(2)`, `cp
---reflink=always`), under the instance's lock and before any `prepare` or
-autostart, so nothing sees half a cache. Nothing is copied where the
-filesystem cannot clone. On 14 Rust instances of this repository
+is not a cache. A path a tracker other than `root` owns is that
+tracker's content, never a cache, tag or not. Caches are looked for at
+most three levels down, the same way in a workspace that goes, in the
+other workspaces, and in the store. The project never throws away its
+last copy: one no other workspace holds moves (a rename) into
+`.newgit/caches/`. That decision is made under a lock in
+`.newgit/local/`, after the workspace is moved aside, so two removes at
+once cannot each count on the other's copy; a stored copy is replaced
+only once the new one is in, and a crash part way is finished by the next
+command that takes the lock. `spawn` and `start` fill each missing cache
+under the instance's lock and before any `prepare` or autostart, so
+nothing sees half a cache: the store's copy is moved in, so the store
+holds only copies no workspace has; otherwise the freshest copy in the
+other workspaces is cloned copy-on-write (`clonefile(2)`, `cp
+--reflink=always`). Nothing is copied where the filesystem cannot clone. On 14 Rust instances of this repository
 `target/` held 121.5 GiB; an 18 GB one clones in one second for about
 40 MB.
 

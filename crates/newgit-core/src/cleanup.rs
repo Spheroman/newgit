@@ -5,7 +5,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use crate::branch::BranchInstance;
 use crate::checkpoint::CheckpointLog;
 use crate::error::{NewgitError, Result};
-use crate::materializer::{SOURCE_TEMPLATE_DIR, SPARSE_TEMPLATE_PREFIX, workspace_marker_path};
+use crate::materializer::{is_template_name, workspace_marker_path};
 use crate::resource::Ownership;
 use crate::store::{MetadataStore, read_subdirs_sorted};
 use crate::tracker_repo::{parse_tracker_state_ref, tracker_names};
@@ -20,6 +20,9 @@ pub struct CleanupOutcome {
     pub finalized: Vec<FinalizedInstance>,
     /// Workspace directories with no binding record at all.
     pub orphan_workspaces: Vec<Utf8PathBuf>,
+    /// Files newgit left under the workspace root that nothing uses
+    /// ([`stray_files`]).
+    pub stray_files: Vec<Utf8PathBuf>,
     /// Pid files retired to `stopped` because their process group is gone.
     /// Retired, not removed: the file's presence is what `status` uses to
     /// tell "newgit started this once" from "never started," so gc rewrites
@@ -58,6 +61,7 @@ impl CleanupOutcome {
     pub fn is_empty(&self) -> bool {
         self.finalized.is_empty()
             && self.orphan_workspaces.is_empty()
+            && self.stray_files.is_empty()
             && self.retired_pids.is_empty()
             && self.dead_state.is_empty()
             && self.purged_checkpoints.is_empty()
@@ -358,9 +362,7 @@ pub fn orphan_workspaces(
         if claimed.contains(dir.as_path()) {
             continue;
         }
-        if dir.file_name().is_some_and(|name| {
-            name == SOURCE_TEMPLATE_DIR || name.starts_with(SPARSE_TEMPLATE_PREFIX)
-        }) {
+        if dir.file_name().is_some_and(is_template_name) {
             if !templates.contains(&dir) {
                 orphans.push(dir);
             }
@@ -393,6 +395,45 @@ pub fn orphan_workspaces(
         }
     }
     Ok((orphans, warnings))
+}
+
+/// Files newgit left under the workspace root that nothing uses: a
+/// template's lock from before locks moved to `.newgit/local/`, and the
+/// probe a seeding beside a workspace that is gone made to see whether the
+/// filesystem clones.
+pub fn stray_files(
+    workspace_root: &Utf8Path,
+    branches: &[BranchInstance],
+) -> Result<Vec<Utf8PathBuf>> {
+    let claimed: BTreeSet<&Utf8Path> = branches
+        .iter()
+        .map(|branch| branch.workspace_path.as_path())
+        .collect();
+    let entries = match std::fs::read_dir(workspace_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(NewgitError::io(workspace_root, source)),
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
+            continue;
+        };
+        let path = workspace_root.join(&name);
+        let old_lock = name.strip_suffix(".lock").is_some_and(is_template_name);
+        let probe = name
+            .strip_prefix('.')
+            .and_then(|name| name.strip_suffix(".seeding.probe"))
+            .is_some_and(|owner| !claimed.contains(workspace_root.join(owner).as_path()));
+        if old_lock || probe {
+            out.push(path);
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// Whether a directory name under the workspace root is a saved copy a

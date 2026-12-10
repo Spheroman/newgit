@@ -627,8 +627,9 @@ fn run_cp(args: &[&str], source: &Utf8Path, destination: &Utf8Path) -> Result<()
 
 fn copy_args(method: CopyMethod) -> &'static [&'static str] {
     match (method, cfg!(target_os = "macos")) {
-        // `-c` is clonefile and fails outright when the filesystem cannot do
-        // it, which is why the probe runs first rather than here.
+        // `-c` asks for clonefile, but `cp` falls back to a full copy
+        // when the filesystem cannot clone, and still exits 0: the probe
+        // calls clonefile itself first, so this runs only where it works.
         (CopyMethod::Reflink, true) => &["-Rpc"],
         (CopyMethod::Reflink, false) => &["-a", "--reflink=always"],
         (CopyMethod::Full, true) => &["-Rp"],
@@ -651,18 +652,14 @@ fn probe_copy_method(root: &Utf8Path) -> CopyMethod {
         return CopyMethod::Full;
     }
 
-    let args: &[&str] = if cfg!(target_os = "macos") {
-        &["-c"]
+    // On macOS `clonefile(2)` itself, not `cp -c`, which falls back to
+    // copying and exits 0 where the filesystem cannot clone. `cp
+    // --reflink=always` fails outright instead.
+    let cloned = if cfg!(target_os = "macos") {
+        crate::source::clone_dir(&probe, &clone).is_ok()
     } else {
-        &["--reflink=always"]
+        cp_reflink(&probe, &clone, false).is_ok()
     };
-    let cloned = std::process::Command::new("cp")
-        .args(args)
-        .arg(probe.as_str())
-        .arg(clone.as_str())
-        .output()
-        .map(|output| output.status.success())
-        .unwrap_or(false);
 
     let _ = std::fs::remove_file(&probe);
     let _ = std::fs::remove_file(&clone);

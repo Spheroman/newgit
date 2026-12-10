@@ -150,7 +150,7 @@ impl BranchManager {
         // A workspace an earlier eviction moved aside and could not delete
         // goes first, before anything is stopped or recorded: the move below
         // needs its place.
-        self.clear_trash(&branch)?;
+        let recovered = self.clear_trash(&branch)?;
         // Before anything is stopped: what would refuse anyway.
         self.evict_plan(&branch, discard_ignored)?;
         // Only the shell this was run from: the instance's own processes are
@@ -282,7 +282,10 @@ impl BranchManager {
             .map_err(|source| NewgitError::io(&workspace, source))?;
         crate::evict::kill_point("evict-after-rename");
         crate::materializer::write_workspace_marker(self.source.root(), &branch)?;
-        outcome.caches = self.put_away_caches(&branch, &trash, &plan.caches);
+        outcome.caches = recovered;
+        outcome
+            .caches
+            .extend(self.put_away_caches(&trash, &plan.caches));
         if let Err(error) = crate::evict::delete_tree(&trash) {
             outcome
                 .warnings
@@ -511,9 +514,17 @@ impl BranchManager {
                 .into_iter()
                 .filter(|(path, _)| !under_rebuilt(path))
                 .collect();
-        let caches: Vec<Utf8PathBuf> = crate::caches::find(&branch.workspace_path, &entries)
+        let caches: Vec<Utf8PathBuf> = self
+            .with_not_caches(|rules| crate::caches::find(&branch.workspace_path, rules))
+            .map_err(|error| {
+                NewgitError::Unsupported(format!(
+                    "not evicting `{}`: which of its directories are build caches could not be \
+                     told ({error}). Nothing was changed",
+                    branch.name
+                ))
+            })?
             .into_iter()
-            .filter(|path| disposable_of(path).is_none())
+            .filter(|path| disposable_of(path).is_none() && !under_rebuilt(path))
             .collect();
         let under_cache = |path: &Utf8Path| caches.iter().any(|cache| path.starts_with(cache));
         let entries: Vec<(Utf8PathBuf, bool)> = entries
@@ -672,23 +683,31 @@ impl BranchManager {
         self.beside_workspace(branch, "evicting")
     }
 
-    /// Delete what an earlier eviction of `branch` moved aside and could not
-    /// delete: only an evicted workspace, which its checkpoint holds. An
-    /// error, naming what to do, when it cannot be deleted.
-    pub(super) fn clear_trash(&self, branch: &BranchInstance) -> Result<()> {
+    /// Delete what an earlier eviction or remove of `branch` moved aside and
+    /// could not delete: only a workspace its checkpoint holds. Its build
+    /// caches are put away first, as that command would have, since one may
+    /// be the project's last copy. An error, naming what to do, when it
+    /// cannot be deleted.
+    pub(super) fn clear_trash(
+        &self,
+        branch: &BranchInstance,
+    ) -> Result<Vec<crate::caches::CacheChange>> {
         let trash = self.evict_trash(branch);
         if std::fs::symlink_metadata(&trash).is_err() {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        crate::evict::delete_tree(&trash).map_err(|error| {
-            NewgitError::Unsupported(format!(
-                "{trash}, a workspace an earlier eviction of `{}` moved aside, could not be \
+        let caches = self.recover_caches(&trash);
+        crate::evict::delete_tree(&trash)
+            .map(|()| caches)
+            .map_err(|error| {
+                NewgitError::Unsupported(format!(
+                    "{trash}, a workspace an earlier eviction of `{}` moved aside, could not be \
                  deleted ({error}). It holds only what that eviction's checkpoint holds. \
                  Nothing was changed; delete it yourself (`chmod -R u+w {trash} && rm -rf \
                  {trash}`), then run this again",
-                branch.name
-            ))
-        })
+                    branch.name
+                ))
+            })
     }
 
     /// What `start`, `status`, and `stop --evict` say of each saved copy of
@@ -953,8 +972,9 @@ impl BranchManager {
         let mut warnings = Vec::new();
         // An eviction cut short after its move aside: checkpointed, and
         // never at the path since.
-        if let Err(error) = self.clear_trash(&branch) {
-            warnings.push(format!("{error}; the restore goes on beside it"));
+        match self.clear_trash(&branch) {
+            Ok(recovered) => caches.extend(recovered),
+            Err(error) => warnings.push(format!("{error}; the restore goes on beside it")),
         }
         if workspace.exists() && !crate::materializer::is_evicted_stub(&workspace) {
             if !restoring.exists() {
@@ -1150,7 +1170,7 @@ impl BranchManager {
         }
         self.ensure_workspace_push(branch)?;
         // Before the undo, which may run a `prepare`.
-        *caches = self.seed_caches(branch);
+        caches.extend(self.seed_caches(branch));
         if let Some(remote) = &branch.remote {
             GitSource::workspace_use_credential_helper(
                 &workspace,

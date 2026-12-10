@@ -1522,6 +1522,7 @@ fn report_spawned_checkpoint(
             "problems": readiness.problems,
             "recovery_record": outcome.undo.recovery_record,
             "warnings": outcome.warnings,
+            "caches": outcome.spawned.caches,
         });
         if let Some(pull) = pull {
             report["pull"] = serde_json::json!(pull);
@@ -1564,6 +1565,9 @@ fn report_spawned_checkpoint(
                 .collect::<Vec<_>>()
                 .join(", ")
         );
+    }
+    for cache in &outcome.spawned.caches {
+        println!("  {cache}");
     }
     println!("  workspace: {}", outcome.branch.workspace_path);
     println!(
@@ -2465,9 +2469,7 @@ fn stop_start_json(outcome: &StopStartOutcome) -> serde_json::Value {
     if !outcome.warnings.is_empty() {
         json["warnings"] = serde_json::json!(outcome.warnings);
     }
-    if !outcome.caches.is_empty() {
-        json["caches"] = serde_json::json!(outcome.caches);
-    }
+    json["caches"] = serde_json::json!(outcome.caches);
     match &outcome.workspace {
         Some(WorkspaceChange::Evicted {
             checkpoint,
@@ -5281,6 +5283,9 @@ fn cleanup(dry_run: bool, purge_archived: bool) -> Result<()> {
     }
     for workspace in &outcome.orphan_workspaces {
         println!("Orphan workspace {verb}: {workspace} (no binding record claims it)");
+    }
+    for file in &outcome.stray_files {
+        println!("Leftover file {verb}: {file} (nothing uses it)");
     }
     let retire_verb = if dry_run { "would retire" } else { "retired" };
     for path in &outcome.retired_pids {

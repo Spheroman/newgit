@@ -825,16 +825,22 @@ Build output a tool fills lazily — Rust's `target/`, Next.js's
 checkpoint holds it: it is ignored, and no tracker owns it.
 
 A build cache needs no declaration: an ignored directory holding a
-`CACHEDIR.TAG` (Cargo writes one into `target/`) goes with `stop --evict`
-and `remove` on its own. When no other workspace of the project has that
-path, it is moved into `.newgit/caches/` instead of deleted, so the
-project's last copy survives. `spawn` and `start` clone a missing cache
-into the new workspace, copy-on-write, from the freshest copy in another
-workspace or that store, before anything runs there; where the
-filesystem cannot clone, nothing is copied. A venv (`pyvenv.cfg`) is never
-cloned, since its scripts name its own path, and a tagged directory with a
-`.git` near its top holds work, so it is not a cache. `cleanup
---purge-archived` empties the store.
+`CACHEDIR.TAG` (Cargo writes one into `target/`), at most three levels
+down (`target`, `crates/foo/target`), goes with `stop --evict` and
+`remove` on its own. The tag is the owner's own word that the directory
+can be rebuilt, so a folder you tag yourself goes the same way, and the
+output says the tag is why. When no other workspace of the project has
+that path, it is moved into `.newgit/caches/` instead of deleted, so the
+project's last copy survives. `spawn` and `start` fill a missing cache
+before anything runs in the workspace: the copy in `.newgit/caches/` is
+moved in, so the store never keeps a copy a workspace has; otherwise the
+freshest copy in another workspace is cloned copy-on-write, and where the
+filesystem cannot clone, nothing is copied. A path a tracker other than
+`root` owns is that tracker's content, never a cache. A venv
+(`pyvenv.cfg`) is never cloned, since its scripts name its own path, and
+a tagged directory with a `.git` near its top holds work, so it is not a
+cache. `cleanup --purge-archived` empties the store, and so does plain
+`cleanup` once no instance is left.
 
 Other ignored output makes `newgit stop --evict` refuse. Declare it:
 

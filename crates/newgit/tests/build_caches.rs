@@ -24,7 +24,7 @@ fn cache(dir: &Utf8Path, content: &str) {
 fn clones_here(temp: &Utf8Path) -> bool {
     cache(&temp.join("probe"), "x");
     let ok =
-        newgit_core::caches::clone_tree(&temp.join("probe"), &temp.join("probe-clone")).is_ok();
+        newgit_core::caches::clone_cache(&temp.join("probe"), &temp.join("probe-clone")).is_ok();
     let _ = std::fs::remove_dir_all(temp.join("probe-clone"));
     ok
 }
@@ -58,21 +58,21 @@ fn the_last_copy_is_stored_at_eviction_and_seeded_back_at_start() {
     let stored = store.paths().metadata_root.join("caches/target");
     assert_eq!(read(&stored.join("debug/build")), "built\n");
 
+    // Moved back, not cloned: it works with no copy-on-write, and the
+    // store keeps no second copy.
     let out = json_of(&newgit_ok(&repo, &["start", "x", "--json"]));
     assert_eq!(read(&ws.join("notes.txt")), "mine\n");
-    if clones_here(&temp) {
-        assert_eq!(
-            out["caches"],
-            json!([{ "path": "target", "action": "seeded", "from": stored }])
-        );
-        assert_eq!(read(&ws.join("target/debug/build")), "built\n");
-        assert_eq!(git_out(&ws, &["status", "--porcelain"]), "?? notes.txt\n");
-    } else {
-        assert_eq!(out["caches"][0]["action"], "not seeded");
-        assert!(!ws.join("target").exists(), "never a full copy");
-    }
+    assert_eq!(
+        out["caches"],
+        json!([{ "path": "target", "action": "seeded", "how": "moved", "from": stored }])
+    );
+    assert_eq!(read(&ws.join("target/debug/build")), "built\n");
+    assert_eq!(git_out(&ws, &["status", "--porcelain"]), "?? notes.txt\n");
+    assert!(!stored.exists());
 
     // `cleanup --purge-archived` empties the store.
+    newgit_ok(&repo, &["stop", "--evict", "x"]);
+    assert!(stored.exists());
     newgit_ok(&repo, &["cleanup", "--purge-archived"]);
     assert!(!stored.exists());
 }
@@ -90,7 +90,7 @@ fn a_cache_another_workspace_holds_is_dropped() {
     let run = newgit_ok(&repo, &["stop", "--evict", "x"]);
     assert!(
         run.stdout
-            .contains("build cache `target` dropped (its build refills it)"),
+            .contains("`target` has a CACHEDIR.TAG; dropped as a build cache"),
         "{}",
         run.stdout
     );
@@ -124,6 +124,7 @@ fn spawn_seeds_from_the_freshest_copy_before_anything_runs() {
             json!([{
                 "path": "target",
                 "action": "seeded",
+                "how": "cloned",
                 "from": temp.join("workspaces/y/target"),
             }])
         );
