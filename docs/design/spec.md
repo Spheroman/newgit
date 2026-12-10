@@ -2065,6 +2065,12 @@ Git repository per tracker. It gives you:
 - `spawn --private`, an embargo: only you see the instance until `merge`
   publishes it.
 
+Every HTTPS request newgit makes, from the CLI or from `serve`, offers the
+hybrid post-quantum key exchange X25519MLKEM768 first and falls back to
+X25519 for a server without it (rustls on aws-lc-rs,
+[#523](https://github.com/Spheroman/newgit/issues/523)). newgit.dev
+negotiates it; GitHub does not yet.
+
 [`remote.md`](remote.md) has the design and its status.
 
 ---

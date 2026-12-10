@@ -441,7 +441,7 @@ struct Reply {
 
 impl HttpRemote {
     pub fn new(url: &str, token: Option<String>) -> Self {
-        let config = ureq::Agent::config_builder()
+        let config = crate::http::config()
             // The remote's error bodies say why; read them rather than
             // turning every 4xx into an opaque transport error.
             .http_status_as_error(false)
@@ -859,7 +859,7 @@ impl Remote for HttpRemote {
         if !quick {
             return self.send("GET", &path, None);
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = crate::http::config()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(3)))
             .build()
@@ -896,7 +896,7 @@ impl Remote for HttpRemote {
         let started = std::time::Instant::now();
         // Its own agent: a pack takes longer than the sixty seconds any
         // other request may.
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = crate::http::config()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(10 * 60)))
             .build()
