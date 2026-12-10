@@ -22,7 +22,7 @@ fn an_undeclared_target_refuses_and_names_the_declaration() {
 
     let run = refused(&repo, &["stop", "--evict", "x"], "not evicting `x`");
     assert!(
-        run.stderr.contains("disposable = [\"target\"]"),
+        run.stderr.contains("CACHEDIR.TAG") && run.stderr.contains("declared `disposable`"),
         "names the fix:\n{}",
         run.stderr
     );

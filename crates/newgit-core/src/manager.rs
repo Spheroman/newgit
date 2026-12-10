@@ -49,6 +49,7 @@ use crate::tracker_repo::{
     pinned_revs, prune_unreferenced,
 };
 
+mod caches;
 mod encryption;
 mod evict;
 mod held_ports;
@@ -410,6 +411,8 @@ impl SpawnFromCheckpointOutcome {
 pub struct SpawnOutcome {
     pub branch: BranchInstance,
     pub record_path: Utf8PathBuf,
+    /// Build caches cloned in from another workspace ([`crate::caches`]).
+    pub caches: Vec<crate::caches::CacheChange>,
     /// False when the instance attached to a pre-existing source branch.
     pub created_source_branch: bool,
     pub trackers: Vec<TrackerBindOutcome>,
@@ -791,6 +794,9 @@ pub struct StopStartOutcome {
     pub workspace: Option<WorkspaceChange>,
     /// Said along the way, as `undo` says them, by the restore.
     pub warnings: Vec<String>,
+    /// Build caches dropped or stored by an eviction, or cloned into the
+    /// workspace a `start` brought back ([`crate::caches`]).
+    pub caches: Vec<crate::caches::CacheChange>,
 }
 
 /// A claimed port `newgit start` found held by a program that is not newgit
@@ -1221,6 +1227,9 @@ pub struct RemoveOutcome {
     /// Ignored paths a resource declares `disposable`, deleted with the
     /// workspace for its build to refill (#447).
     pub disposed: Vec<crate::evict::Disposed>,
+    /// Build caches dropped with the workspace, or stored as the project's
+    /// last copy ([`crate::caches`]).
+    pub caches: Vec<crate::caches::CacheChange>,
     /// What the removal deleted that no checkpoint holds (ignored files
     /// nothing rebuilds, Git-only state such as the stash, and with
     /// `--purge` or a failed checkpoint under `--force`, uncommitted work),
@@ -4348,6 +4357,10 @@ impl BranchManager {
         // given are claimed by writing them into this record, before their
         // `prepare` runs (see `claim_ports`).
         let record_path = self.store.create_branch_record(&branch)?;
+        // After the record, so a cache moved out of the store sits in a
+        // workspace newgit knows of, whatever happens next; before any
+        // `prepare` or autostart runs in it.
+        let caches = self.seed_caches(&branch);
         let resource_outcomes = self.bind_resources(&mut branch)?;
         self.store.save_branch_record(&branch)?;
         let started = if autostart {
@@ -4367,6 +4380,7 @@ impl BranchManager {
         Ok(SpawnOutcome {
             branch,
             record_path,
+            caches,
             created_source_branch,
             trackers: tracker_outcomes,
             resources: resource_outcomes,
@@ -9257,6 +9271,10 @@ impl BranchManager {
                 branch.name
             )));
         }
+        // What an earlier eviction or remove moved aside and could not
+        // delete, its caches put away first: before anything is stopped or
+        // changed, so the error it gives ("Nothing was changed") is true.
+        let mut caches = self.clear_trash(&branch)?;
         // An evicted instance's workspace path holds only its marker, unless
         // something was written there after a restore failed or was cut
         // short; no checkpoint holds that.
@@ -9353,11 +9371,19 @@ impl BranchManager {
             _ => None,
         };
 
+        // Moved aside first, as an eviction does: whether a cache is the
+        // project's last copy is decided once this workspace no longer holds
+        // it, so a remove beside it does not count on this one's.
+        let trash = self.evict_trash(&branch);
+        if std::fs::symlink_metadata(&branch.workspace_path).is_ok() {
+            std::fs::rename(&branch.workspace_path, &trash)
+                .map_err(|source| NewgitError::io(&branch.workspace_path, source))?;
+            caches.extend(self.put_away_caches(&trash, &keep.caches));
+        }
         self.materializer().remove(&branch)?;
         // What an eviction kept of its Git, and a workspace it left half
         // deleted.
         crate::evict::clear_saved(self.source.root(), &branch.slug)?;
-        let trash = self.evict_trash(&branch);
         if std::fs::symlink_metadata(&trash).is_ok() {
             crate::evict::delete_tree(&trash).map_err(|source| NewgitError::io(trash, source))?;
         }
@@ -9434,6 +9460,7 @@ impl BranchManager {
             kept_checkpoints,
             checkpoint: keep.checkpoint,
             disposed: keep.disposed,
+            caches,
             lost: keep.lost,
             left,
             warnings: keep.warnings,
@@ -10179,11 +10206,50 @@ impl BranchManager {
             .extend(self.saved_copy_warnings(&workspace_root, &branches));
         for orphan in orphans {
             if !dry_run {
+                // A template a spawn is cloning from holds its lock, and
+                // stays until the next cleanup.
+                let template = orphan
+                    .file_name()
+                    .is_some_and(crate::materializer::is_template_name);
+                let lock = template
+                    .then(|| {
+                        std::fs::File::open(crate::materializer::template_lock(
+                            &self.store.paths().project_root,
+                            &orphan,
+                        ))
+                        .ok()
+                    })
+                    .flatten();
+                if lock.as_ref().is_some_and(|lock| lock.try_lock().is_err()) {
+                    continue;
+                }
+                // newgit never deletes the last copy of a build cache: any
+                // workspace it deletes (a spawn that failed, an eviction or
+                // a remove cut short after its move aside) has its caches
+                // put away first, and so does a seeding's clone.
+                if orphan
+                    .file_name()
+                    .is_some_and(|name| name.ends_with(".seeding"))
+                {
+                    self.recover_seeding_clone(&orphan);
+                } else if !template {
+                    self.recover_caches(&orphan);
+                }
                 std::fs::remove_dir_all(&orphan)
                     .map_err(|source| NewgitError::io(&orphan, source))?;
-                let _ = std::fs::remove_file(format!("{orphan}.lock"));
             }
             outcome.orphan_workspaces.push(orphan);
+        }
+        for stray in crate::cleanup::stray_files(&workspace_root)? {
+            if !dry_run {
+                std::fs::remove_file(&stray).map_err(|source| NewgitError::io(&stray, source))?;
+            }
+            outcome.stray_files.push(stray);
+        }
+        // The last copies of build caches go with the archived checkpoints,
+        // or once no instance is left to want them.
+        if !dry_run && (archived == ArchivedCheckpoints::Purge || live.is_empty()) {
+            let _ = self.cache_store().empty();
         }
 
         // Stale pid numbers: retired to `stopped` in place, not removed —
@@ -16896,6 +16962,7 @@ impl BranchManager {
             moved_ports: Vec::new(),
             workspace: None,
             warnings: Vec::new(),
+            caches: Vec::new(),
         })
     }
 
@@ -16923,10 +16990,11 @@ impl BranchManager {
         // Deleted by hand: made again, from the latest checkpoint or the
         // source branch, before anything is started in it.
         if branch.evicted.is_none() && std::fs::symlink_metadata(&branch.workspace_path).is_err() {
-            let (checkpoint, warnings) = self.rebuild_deleted(branch)?;
+            let (checkpoint, warnings, caches) = self.rebuild_deleted(branch)?;
             let branch = self.store.find_branch(instance)?;
             let mut outcome = self.start_resources(lock, branch)?;
             outcome.workspace = Some(WorkspaceChange::Rebuilt { checkpoint });
+            outcome.caches = caches;
             outcome.warnings.splice(0..0, warnings);
             outcome.warnings.extend(notices);
             return Ok(outcome);
@@ -16936,10 +17004,11 @@ impl BranchManager {
             outcome.warnings.extend(notices);
             return Ok(outcome);
         };
-        let warnings = self.restore_evicted(branch, &checkpoint)?;
+        let (warnings, caches) = self.restore_evicted(branch, &checkpoint)?;
         let branch = self.store.find_branch(instance)?;
         let mut outcome = self.start_resources(lock, branch)?;
         outcome.workspace = Some(WorkspaceChange::Restored { checkpoint });
+        outcome.caches = caches;
         outcome.warnings.splice(0..0, warnings);
         outcome.warnings.extend(notices);
         Ok(outcome)
@@ -16992,6 +17061,7 @@ impl BranchManager {
                 moved_ports: Vec::new(),
                 workspace: None,
                 warnings: Vec::new(),
+                caches: Vec::new(),
             });
         }
         self.require_resolvable_graph()?;
@@ -17143,6 +17213,7 @@ impl BranchManager {
             moved_ports: report.moved_ports,
             workspace: None,
             warnings: report.warnings,
+            caches: Vec::new(),
         })
     }
 

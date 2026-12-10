@@ -1479,14 +1479,14 @@ linked to the workspace (`git worktree add`), whose Git is in
 and no bound `recompute` resource rebuilds, such as `target/` or a stray
 `.env.local`. It names those, a wholly ignored directory as one entry with
 its file count, and `--discard-ignored` evicts anyway, naming them again
-(`discarded` in `--json`). Build output a tool refills on its own is
-declared `disposable` by a resource
-([#447](https://github.com/Spheroman/newgit/issues/447)):
+(`discarded` in `--json`). A build cache (a `CACHEDIR.TAG`, below) goes
+on its own. Other build output a tool refills is declared `disposable`
+by a resource ([#447](https://github.com/Spheroman/newgit/issues/447)):
 
 ```toml
 # .newgit/resources/build-output.toml
 ownership = "workspace"
-disposable = ["target", ".next/cache"]
+disposable = ["dist", ".next/cache"]
 ```
 
 A plain `--evict` then drops the ignored files under those paths with the
@@ -1505,7 +1505,43 @@ checkpoint), and a file under it that a tracker outside Git owns is kept.
 The first way tried, an install-shaped resource (`[identity]` on
 `Cargo.lock`, `produces = ["target"]`), had to either empty a live
 `target/` from its `prepare` on an `undo` across `Cargo.lock` or fill the
-install store with gigabytes of build output. It also refuses
+install store with gigabytes of build output.
+
+A build cache, an ignored directory holding a `CACHEDIR.TAG`
+(<https://bford.info/cachedir/>, which Cargo writes into `target/`), is
+dropped with no declaration. The tag only means "don't back this up", so
+it is not trusted to mean "safe to copy elsewhere": a venv (`pyvenv.cfg`)
+is never cloned, and a tagged directory with a `.git` in its top levels
+is not a cache. A path a tracker other than `root` owns is that
+tracker's content, never a cache, tag or not. Caches are looked for at
+most three levels down, the same way in a workspace that goes, in the
+other workspaces, and in the store. The project never throws away its
+last copy: one no other workspace holds moves (a rename) into
+`.newgit/caches/`. That decision is made under a lock in
+`.newgit/local/`, after the workspace is moved aside, so two removes at
+once cannot each count on the other's copy. A copy that arrives where
+the store already has one, or one inside or around it, is dropped and
+the stored one kept: the store is emptied by seeding, so this is rare,
+and a slightly older copy is as good. A workspace an eviction or a
+remove moved aside and was cut short before deleting has its caches put
+away by the next command that finds it, as does one an interrupted or
+failed `start` left at the path. A tagged directory is a cache only
+if it holds no work (`git ls-files --cached --others --exclude-standard`
+lists nothing in it), asked where it is: in the workspace that goes, and
+in the one sibling chosen to clone from, so finding caches stays free of
+Git. A cache is a cache even where a resource declares it `disposable`.
+`spawn` fills caches only once its record is written, and `cleanup` puts
+away the caches of any workspace it deletes, so newgit never deletes a
+last copy. `spawn` and `start` fill each missing cache
+under the instance's lock and before any `prepare` or autostart, so
+nothing sees half a cache: the store's copy is moved in, so the store
+holds only copies no workspace has; otherwise the freshest copy in the
+other workspaces is cloned copy-on-write (`clonefile(2)`, `cp
+--reflink=always`). Nothing is copied where the filesystem cannot clone. On 14 Rust instances of this repository
+`target/` held 121.5 GiB; an 18 GB one clones in one second for about
+40 MB.
+
+It also refuses
 while a process other than itself has its working directory in the
 workspace, judged again right before the move: the shell or agent it was
 run from included, since the directory would be deleted under it, so it

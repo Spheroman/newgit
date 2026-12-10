@@ -29,6 +29,9 @@ pub(super) struct EvictPlan {
     /// Ignored paths a bound resource declares `disposable`, which go with
     /// the workspace and which its build refills (#447).
     pub(super) disposed: Vec<crate::evict::Disposed>,
+    /// Build caches ([`crate::caches`]), which go with the workspace as
+    /// `disposable` paths do, with no declaration. Never walked.
+    pub(super) caches: Vec<Utf8PathBuf>,
     /// The files resources render, which the restore renders again.
     rendered: Vec<Utf8PathBuf>,
     /// Every path the restore does not bring back from what was saved.
@@ -139,6 +142,12 @@ impl BranchManager {
                 )));
             }
             let mut outcome = self.stop_instance(&branch.name)?;
+            // An eviction cut short after its move aside: what it moved
+            // goes, its caches first.
+            match self.clear_trash(&branch) {
+                Ok(recovered) => outcome.caches = recovered,
+                Err(error) => outcome.warnings.push(error.to_string()),
+            }
             outcome.workspace = Some(WorkspaceChange::AlreadyEvicted { checkpoint });
             outcome.warnings.extend(self.saved_copy_notices(&branch));
             return Ok(outcome);
@@ -147,7 +156,7 @@ impl BranchManager {
         // A workspace an earlier eviction moved aside and could not delete
         // goes first, before anything is stopped or recorded: the move below
         // needs its place.
-        self.clear_trash(&branch)?;
+        let recovered = self.clear_trash(&branch)?;
         // Before anything is stopped: what would refuse anyway.
         self.evict_plan(&branch, discard_ignored)?;
         // Only the shell this was run from: the instance's own processes are
@@ -279,6 +288,10 @@ impl BranchManager {
             .map_err(|source| NewgitError::io(&workspace, source))?;
         crate::evict::kill_point("evict-after-rename");
         crate::materializer::write_workspace_marker(self.source.root(), &branch)?;
+        outcome.caches = recovered;
+        outcome
+            .caches
+            .extend(self.put_away_caches(&trash, &plan.caches));
         if let Err(error) = crate::evict::delete_tree(&trash) {
             outcome
                 .warnings
@@ -421,20 +434,12 @@ impl BranchManager {
                 .iter()
                 .map(|discarded| Utf8PathBuf::from(discarded.to_string()))
                 .collect();
-            let example = plan
-                .discarded
-                .iter()
-                .find(|discarded| discarded.dir)
-                .unwrap_or(&plan.discarded[0])
-                .path
-                .clone();
             return Err(NewgitError::Unsupported(format!(
                 "not evicting `{name}`: {} {} ignored, owned by no tracker outside Git, and \
                  rebuilt by no resource, so no checkpoint holds {} and it would not come back. \
-                 Build output its tool refills is disposable: declare it in a resource, \
-                 `.newgit/resources/build-output.toml` holding `ownership = \"workspace\"` and \
-                 `disposable = [\"{example}\"]` (`newgit reference resource`), and a plain \
-                 `--evict` drops it. Keep what should come back in a tracker (`newgit tracker \
+                 A build cache, a directory holding a `CACHEDIR.TAG` (Cargo writes one), goes \
+                 on its own. Other build output its tool refills is declared `disposable` in a \
+                 resource (`newgit reference resource`), and a plain `--evict` drops it. Keep what should come back in a tracker (`newgit tracker \
                  track`), or `newgit stop --evict --discard-ignored` evicts anyway and loses {}",
                 list_paths(&named),
                 if named.len() == 1 { "is" } else { "are" },
@@ -507,12 +512,25 @@ impl BranchManager {
                 .into_iter()
                 .filter(|(path, _)| !under_rebuilt(path))
                 .collect();
+        // A cache is a cache whether or not it is also declared
+        // `disposable`: its last copy is kept.
+        let caches: Vec<Utf8PathBuf> = self
+            .with_not_caches(|rules| crate::caches::find(&branch.workspace_path, rules))
+            .into_iter()
+            .filter(|path| !under_rebuilt(path))
+            .collect();
+        let under_cache = |path: &Utf8Path| caches.iter().any(|cache| path.starts_with(cache));
+        let entries: Vec<(Utf8PathBuf, bool)> = entries
+            .into_iter()
+            .filter(|(path, _)| !under_cache(path))
+            .collect();
         let dirs: Vec<&Utf8Path> = entries
             .iter()
             .filter(|(_, dir)| *dir)
             .map(|(path, _)| path.as_path())
             .collect();
         let mut all = crate::evict::ignored_files_under(&branch.workspace_path, &dirs)?;
+        all.retain(|path| !under_cache(path));
         all.extend(
             entries
                 .iter()
@@ -552,9 +570,11 @@ impl BranchManager {
         skipped.extend(rendered.iter().cloned());
         skipped.extend(discarded.iter().map(|discarded| discarded.path.clone()));
         skipped.extend(disposed.iter().map(|disposed| disposed.path.clone()));
+        skipped.extend(caches.iter().cloned());
         Ok(EvictPlan {
             discarded,
             disposed,
+            caches,
             rendered,
             skipped,
         })
@@ -656,23 +676,31 @@ impl BranchManager {
         self.beside_workspace(branch, "evicting")
     }
 
-    /// Delete what an earlier eviction of `branch` moved aside and could not
-    /// delete: only an evicted workspace, which its checkpoint holds. An
-    /// error, naming what to do, when it cannot be deleted.
-    pub(super) fn clear_trash(&self, branch: &BranchInstance) -> Result<()> {
+    /// Delete what an earlier eviction or remove of `branch` moved aside and
+    /// could not delete: only a workspace its checkpoint holds. Its build
+    /// caches are put away first, as that command would have, since one may
+    /// be the project's last copy. An error, naming what to do, when it
+    /// cannot be deleted.
+    pub(super) fn clear_trash(
+        &self,
+        branch: &BranchInstance,
+    ) -> Result<Vec<crate::caches::CacheChange>> {
         let trash = self.evict_trash(branch);
         if std::fs::symlink_metadata(&trash).is_err() {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        crate::evict::delete_tree(&trash).map_err(|error| {
-            NewgitError::Unsupported(format!(
-                "{trash}, a workspace an earlier eviction of `{}` moved aside, could not be \
+        let caches = self.recover_caches(&trash);
+        crate::evict::delete_tree(&trash)
+            .map(|()| caches)
+            .map_err(|error| {
+                NewgitError::Unsupported(format!(
+                    "{trash}, a workspace an earlier eviction of `{}` moved aside, could not be \
                  deleted ({error}). It holds only what that eviction's checkpoint holds. \
                  Nothing was changed; delete it yourself (`chmod -R u+w {trash} && rm -rf \
                  {trash}`), then run this again",
-                branch.name
-            ))
-        })
+                    branch.name
+                ))
+            })
     }
 
     /// What `start`, `status`, and `stop --evict` say of each saved copy of
@@ -930,14 +958,16 @@ impl BranchManager {
         &self,
         branch: BranchInstance,
         checkpoint: &str,
-    ) -> Result<Vec<String>> {
+    ) -> Result<(Vec<String>, Vec<crate::caches::CacheChange>)> {
         let workspace = branch.workspace_path.clone();
         let restoring = self.evict_restoring_path(&branch);
+        let mut caches = Vec::new();
         let mut warnings = Vec::new();
         // An eviction cut short after its move aside: checkpointed, and
         // never at the path since.
-        if let Err(error) = self.clear_trash(&branch) {
-            warnings.push(format!("{error}; the restore goes on beside it"));
+        match self.clear_trash(&branch) {
+            Ok(recovered) => caches.extend(recovered),
+            Err(error) => warnings.push(format!("{error}; the restore goes on beside it")),
         }
         if workspace.exists() && !crate::materializer::is_evicted_stub(&workspace) {
             if !restoring.exists() {
@@ -948,6 +978,9 @@ impl BranchManager {
                     branch.name, branch.name
                 )));
             }
+            // The store's copy a restore moved in goes back first, or the
+            // saved copy would strand the project's last one.
+            caches.extend(self.recover_caches_before_saving(&workspace));
             self.save_aside(
                 &branch,
                 "interrupted-restore",
@@ -968,7 +1001,7 @@ impl BranchManager {
             .into_iter()
             .map(|record| record.id)
             .collect();
-        match self.restore_into(&branch, checkpoint, &record) {
+        match self.restore_into(&branch, checkpoint, &record, &mut caches) {
             Ok(more) => warnings.extend(more),
             Err(error) => {
                 // The restore's undo checkpoints what is at the path before
@@ -1001,6 +1034,7 @@ impl BranchManager {
                 // marker's directory) may have written there while it ran.
                 let back = (|| -> Result<()> {
                     if workspace.exists() && !crate::materializer::is_evicted_stub(&workspace) {
+                        self.recover_caches_before_saving(&workspace);
                         self.save_aside(
                             &branch,
                             "restore-failed",
@@ -1049,7 +1083,7 @@ impl BranchManager {
                 crate::evict::saved_namespace(&branch.slug)
             ));
         }
-        Ok(warnings)
+        Ok((warnings, caches))
     }
 
     /// The steps of [`Self::restore_evicted`] that write the workspace.
@@ -1058,6 +1092,7 @@ impl BranchManager {
         branch: &BranchInstance,
         checkpoint: &str,
         record: &CheckpointRecord,
+        caches: &mut Vec<crate::caches::CacheChange>,
     ) -> Result<Vec<String>> {
         let workspace = branch.workspace_path.clone();
         let mut warnings = Vec::new();
@@ -1131,6 +1166,8 @@ impl BranchManager {
             crate::remote::write_workspace_token(&workspace, &link.url, token.trim())?;
         }
         self.ensure_workspace_push(branch)?;
+        // Before the undo, which may run a `prepare`.
+        caches.extend(self.seed_caches(branch));
         if let Some(remote) = &branch.remote {
             GitSource::workspace_use_credential_helper(
                 &workspace,
@@ -1223,7 +1260,7 @@ impl BranchManager {
     pub(super) fn rebuild_deleted(
         &self,
         mut branch: BranchInstance,
-    ) -> Result<(Option<String>, Vec<String>)> {
+    ) -> Result<(Option<String>, Vec<String>, Vec<crate::caches::CacheChange>)> {
         let supervisor = self.supervisor(&branch);
         let mut record = self.load_stopped_record(&branch)?;
         for definition in self.running_resources(&branch) {
@@ -1279,11 +1316,12 @@ impl BranchManager {
                 branch.name,
                 branch.name
             )];
-            warnings.extend(self.restore_evicted(branch.clone(), &id)?);
+            let (more, caches) = self.restore_evicted(branch.clone(), &id)?;
+            warnings.extend(more);
             if branch.remote.is_some() {
                 warnings.push(lost_token_warning(&branch));
             }
-            return Ok((Some(id), warnings));
+            return Ok((Some(id), warnings, caches));
         }
 
         let workspace = branch.workspace_path.clone();
@@ -1307,6 +1345,8 @@ impl BranchManager {
         }
         self.ensure_workspace_excludes(&branch)?;
         self.ensure_workspace_push(&branch)?;
+        // Before any `prepare` runs below.
+        let caches = self.seed_caches(&branch);
         for definition in &self.trackers {
             if branch.dropped.contains(&definition.name) {
                 continue;
@@ -1351,7 +1391,7 @@ impl BranchManager {
         if branch.remote.is_some() {
             warnings.push(lost_token_warning(&branch));
         }
-        Ok((None, warnings))
+        Ok((None, warnings, caches))
     }
 }
 

@@ -304,5 +304,10 @@ fn cleanup_keeps_a_template_in_use_and_removes_one_that_is_not() {
         .expect("cleanup");
     assert!(cleaned.orphan_workspaces.contains(&template));
     assert!(!template.exists());
-    assert!(!Utf8PathBuf::from(format!("{template}.lock")).exists());
+    // Its lock is in the project's `.newgit/local/`, so nothing is left
+    // under the workspace root.
+    let left: Vec<_> = std::fs::read_dir(template.parent().expect("root"))
+        .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "left under the workspace root: {left:?}");
 }

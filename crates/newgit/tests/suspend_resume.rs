@@ -191,6 +191,7 @@ fn stop_suspends_after_its_dependents_and_start_resumes_before_them() {
         stopped,
         json!({
             "instance": "x",
+            "caches": [],
             "resources": [
                 {"name": "web", "action": "serve", "status": "stopped"},
                 {"name": "db", "action": "suspend", "status": "stopped"},
@@ -211,6 +212,7 @@ fn stop_suspends_after_its_dependents_and_start_resumes_before_them() {
         started,
         json!({
             "instance": "x",
+            "caches": [],
             "resources": [
                 {"name": "db", "action": "resume", "status": "started"},
                 {"name": "web", "action": "serve", "status": "started"},

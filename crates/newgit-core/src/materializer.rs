@@ -21,8 +21,26 @@ pub trait Materializer {
 /// root. A slug never starts with a dot, so it cannot name an instance.
 pub const SOURCE_TEMPLATE_DIR: &str = ".source-template";
 
+/// The file whose lock covers bringing `template` up to date and cloning
+/// it: in the project's `.newgit/local/` (`project_root`), not beside the
+/// template, so a workspace root with no instance left is empty. It is
+/// never unlinked: a spawn waiting on it would hold a lock no later spawn
+/// sees.
+pub fn template_lock(project_root: &Utf8Path, template: &Utf8Path) -> Utf8PathBuf {
+    project_root.join(".newgit/local").join(format!(
+        "{}.lock",
+        template.file_name().unwrap_or(SOURCE_TEMPLATE_DIR)
+    ))
+}
+
 /// What a sparse template's directory name starts with.
 pub const SPARSE_TEMPLATE_PREFIX: &str = ".source-template-";
+
+/// Whether `name`, under the workspace root, is a template's: the full
+/// one or a sparse one.
+pub fn is_template_name(name: &str) -> bool {
+    name == SOURCE_TEMPLATE_DIR || name.starts_with(SPARSE_TEMPLATE_PREFIX)
+}
 
 /// The template for workspaces with sparse patterns `sparse`, beside the full
 /// one at `template`: `template` itself when they leave nothing out. One per

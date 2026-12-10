@@ -181,6 +181,7 @@ fn stop_then_start_round_trips_only_what_was_running() {
         stopped,
         json!({
             "instance": "x",
+            "caches": [],
             "resources": [
                 {"name": "web", "action": "serve", "status": "stopped"},
                 {"name": "db", "action": "start", "status": "stopped"},
@@ -192,7 +193,10 @@ fn stop_then_start_round_trips_only_what_was_running() {
     // Idempotent: nothing is running, so nothing to do, and still exit 0.
     let (code, again) = json_run(&repo, "stop");
     assert_eq!(code, Some(0), "{again}");
-    assert_eq!(again, json!({"instance": "x", "resources": []}));
+    assert_eq!(
+        again,
+        json!({"instance": "x", "resources": [], "caches": []})
+    );
 
     // Dependencies first, and only what the stop stopped.
     let (code, started) = json_run(&repo, "start");
@@ -201,6 +205,7 @@ fn stop_then_start_round_trips_only_what_was_running() {
         started,
         json!({
             "instance": "x",
+            "caches": [],
             "resources": [
                 {"name": "db", "action": "start", "status": "started"},
                 {"name": "web", "action": "serve", "status": "started"},
@@ -213,7 +218,10 @@ fn stop_then_start_round_trips_only_what_was_running() {
     // The record is cleared: a second start has nothing to do.
     let (code, again) = json_run(&repo, "start");
     assert_eq!(code, Some(0), "{again}");
-    assert_eq!(again, json!({"instance": "x", "resources": []}));
+    assert_eq!(
+        again,
+        json!({"instance": "x", "resources": [], "caches": []})
+    );
 }
 
 #[test]
@@ -226,7 +234,10 @@ fn start_with_nothing_stopped_does_nothing() {
 
     let (code, started) = json_run(&repo, "start");
     assert_eq!(code, Some(0), "{started}");
-    assert_eq!(started, json!({"instance": "x", "resources": []}));
+    assert_eq!(
+        started,
+        json!({"instance": "x", "resources": [], "caches": []})
+    );
     assert!(!running(&store, "db"));
 
     let plain = newgit(&repo, &["start", "x"]);

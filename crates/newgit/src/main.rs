@@ -171,10 +171,12 @@ enum Command {
         instance: Option<String>,
         /// Also checkpoint the instance and delete its workspace, to free
         /// its disk; `newgit start` brings it back from that checkpoint.
-        /// Refuses, deleting nothing, when the workspace holds what would
-        /// not come back: ignored files no tracker owns and no resource
-        /// rebuilds (such as `target/`, listed; declare build output as a
-        /// resource), a merge or rebase in the middle, hand edits to a
+        /// Build caches (an ignored directory holding a `CACHEDIR.TAG`,
+        /// such as Cargo's `target/`) go too, the project's last copy into
+        /// its cache store. Refuses, deleting nothing, when the workspace
+        /// holds what would not come back: other ignored files no tracker
+        /// owns and no resource rebuilds (listed; declare build output as
+        /// a resource), a merge or rebase in the middle, hand edits to a
         /// rendered file, an untracked repository, an initialized
         /// submodule, a linked worktree, or a process still working in it
         /// (the shell it was run from included: run it from outside)
@@ -1520,6 +1522,7 @@ fn report_spawned_checkpoint(
             "problems": readiness.problems,
             "recovery_record": outcome.undo.recovery_record,
             "warnings": outcome.warnings,
+            "caches": outcome.spawned.caches,
         });
         if let Some(pull) = pull {
             report["pull"] = serde_json::json!(pull);
@@ -1562,6 +1565,9 @@ fn report_spawned_checkpoint(
                 .collect::<Vec<_>>()
                 .join(", ")
         );
+    }
+    for cache in &outcome.spawned.caches {
+        println!("  {cache}");
     }
     println!("  workspace: {}", outcome.branch.workspace_path);
     println!(
@@ -1737,6 +1743,7 @@ fn spawn(args: SpawnArgs) -> Result<()> {
                     "tracker": tracker, "commits": count, "follow": follow,
                 })).collect::<Vec<_>>(),
                 "template_warning": outcome.template_warning,
+                "caches": outcome.caches,
                 "left_behind": outcome.left_behind,
                 "resources": resources,
                 "started": stop_start_resources_json(&outcome.started),
@@ -1779,6 +1786,9 @@ fn spawn(args: SpawnArgs) -> Result<()> {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
+    }
+    for cache in &outcome.caches {
+        println!("  {cache}");
     }
     println!(
         "  source:    {} @ {} {branch_note}",
@@ -2459,6 +2469,7 @@ fn stop_start_json(outcome: &StopStartOutcome) -> serde_json::Value {
     if !outcome.warnings.is_empty() {
         json["warnings"] = serde_json::json!(outcome.warnings);
     }
+    json["caches"] = serde_json::json!(outcome.caches);
     match &outcome.workspace {
         Some(WorkspaceChange::Evicted {
             checkpoint,
@@ -2673,6 +2684,9 @@ fn print_stop_start(outcome: &StopStartOutcome, which: StopStart) {
         return;
     }
     print_stopped_or_started(outcome, which);
+    for cache in &outcome.caches {
+        println!("{cache}");
+    }
     if let Some(WorkspaceChange::Evicted {
         checkpoint,
         discarded,
@@ -5270,6 +5284,9 @@ fn cleanup(dry_run: bool, purge_archived: bool) -> Result<()> {
     for workspace in &outcome.orphan_workspaces {
         println!("Orphan workspace {verb}: {workspace} (no binding record claims it)");
     }
+    for file in &outcome.stray_files {
+        println!("Leftover file {verb}: {file} (nothing uses it)");
+    }
     let retire_verb = if dry_run { "would retire" } else { "retired" };
     for path in &outcome.retired_pids {
         println!(
@@ -5444,6 +5461,9 @@ fn remove(
                 .join(", ")
         );
     }
+    for cache in &outcome.caches {
+        println!("  {cache}");
+    }
     for what in &outcome.lost {
         println!("  lost:      {what}");
     }
@@ -5580,6 +5600,7 @@ fn remove_json(manager: &BranchManager, outcome: &RemoveOutcome) -> serde_json::
                 "files": disposed.files,
             }))
             .collect::<Vec<_>>(),
+        "caches": outcome.caches,
         "unsaved_workspace_head": outcome.unsaved_workspace_head,
         "saved_copies": outcome.saved_copies,
         "kept_checkpoints": outcome.kept_checkpoints,

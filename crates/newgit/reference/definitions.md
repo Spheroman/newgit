@@ -822,13 +822,40 @@ require it to exist up front.
 
 Build output a tool fills lazily — Rust's `target/`, Next.js's
 `.next/cache` — is often the largest thing in a workspace, and no
-checkpoint holds it: it is ignored, and no tracker owns it. Without a
-declaration, `newgit stop --evict` refuses to delete it. Declare it:
+checkpoint holds it: it is ignored, and no tracker owns it.
+
+A build cache needs no declaration: an ignored directory holding a
+`CACHEDIR.TAG` (Cargo writes one into `target/`), at most three levels
+down (`target`, `crates/foo/target`), goes with `stop --evict` and
+`remove` on its own. The tag is the owner's own word that the directory
+can be rebuilt, so a folder you tag yourself goes the same way, and the
+output says the tag is why. When no other workspace of the project has
+that path, it is moved into `.newgit/caches/` instead of deleted, so the
+project's last copy survives; where the store already has one, it keeps
+that one and this copy is dropped, saying why. A tagged directory is a
+cache only if it holds no work: no tracked file, and no untracked file Git
+does not ignore, whatever the rules say of its tag. newgit never deletes
+a last copy: a workspace `cleanup` deletes, or a spawn that failed, has
+its caches put away first. A cache is a
+cache even where a resource also declares it `disposable`. `spawn` and
+`start` fill a missing cache
+before anything runs in the workspace: the copy in `.newgit/caches/` is
+moved in, so the store never keeps a copy a workspace has; otherwise the
+freshest copy in another workspace is cloned copy-on-write, and where the
+filesystem cannot clone, nothing is copied. A path a tracker other than
+`root` owns is that tracker's content, never a cache. A venv
+(`pyvenv.cfg`) is never cloned, since its scripts name its own path, and
+a tagged directory with a `.git` near its top holds work, so it is not a
+cache. `cleanup --purge-archived` empties the store, and so does plain
+`cleanup` once no instance is left.
+
+Other ignored output makes `newgit stop --evict` refuse. Build output
+with no tag that its tool refills is declared:
 
 ```toml
 # .newgit/resources/build-output.toml
 ownership = "workspace"
-disposable = ["target", ".next/cache"]
+disposable = ["dist", ".next/cache"]
 ```
 
 That is the whole resource: no actions, no `[identity]`, no hooks. An
@@ -1143,9 +1170,9 @@ unless `--discard-ignored` is given. It also refuses an initialized
 submodule, a linked worktree, and a process with its working directory in
 the workspace, the shell it was run from included: run it from outside.
 
-Declaring disposable build output (such as `target/`) so that a plain
-`--evict` frees it is not possible yet; `--discard-ignored` is the manual
-override (#447).
+A build cache and declared `disposable` output go without refusing (see
+*Disposable build output*); `--discard-ignored` is the manual override
+for anything else (#447).
 
 A restore that fails or is cut short never deletes what is at the path:
 it moves it aside, whole, to `.<name>.restore-failed` or

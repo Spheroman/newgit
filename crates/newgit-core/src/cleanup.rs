@@ -5,7 +5,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use crate::branch::BranchInstance;
 use crate::checkpoint::CheckpointLog;
 use crate::error::{NewgitError, Result};
-use crate::materializer::{SOURCE_TEMPLATE_DIR, SPARSE_TEMPLATE_PREFIX, workspace_marker_path};
+use crate::materializer::{is_template_name, workspace_marker_path};
 use crate::resource::Ownership;
 use crate::store::{MetadataStore, read_subdirs_sorted};
 use crate::tracker_repo::{parse_tracker_state_ref, tracker_names};
@@ -20,6 +20,9 @@ pub struct CleanupOutcome {
     pub finalized: Vec<FinalizedInstance>,
     /// Workspace directories with no binding record at all.
     pub orphan_workspaces: Vec<Utf8PathBuf>,
+    /// Files newgit left under the workspace root that nothing uses
+    /// ([`stray_files`]).
+    pub stray_files: Vec<Utf8PathBuf>,
     /// Pid files retired to `stopped` because their process group is gone.
     /// Retired, not removed: the file's presence is what `status` uses to
     /// tell "newgit started this once" from "never started," so gc rewrites
@@ -58,6 +61,7 @@ impl CleanupOutcome {
     pub fn is_empty(&self) -> bool {
         self.finalized.is_empty()
             && self.orphan_workspaces.is_empty()
+            && self.stray_files.is_empty()
             && self.retired_pids.is_empty()
             && self.dead_state.is_empty()
             && self.purged_checkpoints.is_empty()
@@ -338,8 +342,10 @@ impl SnapshotRoots {
 /// directory it did not create" is not a failure mode worth risking to
 /// reclaim disk. Anything else is reported as unrecognized and left alone.
 ///
-/// A sparse template (`templates`: those a live binding uses) has no marker,
-/// but its name says newgit made it, and one no binding uses is garbage too.
+/// A template (`templates`: those a live binding uses) has no marker, but
+/// its name says newgit made it, and one no binding uses is garbage too,
+/// the full one included: the next spawn makes it again. So is a build
+/// cache clone left beside a workspace that is gone.
 pub fn orphan_workspaces(
     workspace_root: &Utf8Path,
     branches: &[BranchInstance],
@@ -353,15 +359,33 @@ pub fn orphan_workspaces(
     let mut orphans = Vec::new();
     let mut warnings = Vec::new();
     for dir in read_subdirs_sorted(workspace_root)? {
-        if claimed.contains(dir.as_path()) || dir.file_name() == Some(SOURCE_TEMPLATE_DIR) {
+        if claimed.contains(dir.as_path()) {
             continue;
         }
-        if dir
-            .file_name()
-            .is_some_and(|name| name.starts_with(SPARSE_TEMPLATE_PREFIX))
-        {
+        if dir.file_name().is_some_and(is_template_name) {
             if !templates.contains(&dir) {
                 orphans.push(dir);
+            }
+            continue;
+        }
+        // A cache clone a seeding cut short left beside a workspace that is
+        // gone, marked as newgit's own; one beside a live workspace is that
+        // seeding's, and the next one replaces it. One without the marker
+        // newgit did not make.
+        if let Some(owner) = dir
+            .file_name()
+            .and_then(|name| name.strip_prefix('.')?.strip_suffix(".seeding"))
+        {
+            if claimed.contains(dir.with_file_name(owner).as_path()) {
+                continue;
+            }
+            if dir.join(crate::caches::SEEDING_MARKER).is_file() {
+                orphans.push(dir);
+            } else {
+                warnings.push(format!(
+                    "{dir} is named like newgit's build cache clone but has no marker, so \
+                     newgit did not remove it — delete it yourself if it is junk"
+                ));
             }
             continue;
         }
@@ -380,6 +404,30 @@ pub fn orphan_workspaces(
         }
     }
     Ok((orphans, warnings))
+}
+
+/// Files newgit left under the workspace root that nothing uses: a
+/// template's lock from before locks moved to `.newgit/local/`.
+pub fn stray_files(workspace_root: &Utf8Path) -> Result<Vec<Utf8PathBuf>> {
+    let entries = match std::fs::read_dir(workspace_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(NewgitError::io(workspace_root, source)),
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
+            continue;
+        };
+        if name.strip_suffix(".lock").is_some_and(is_template_name) {
+            out.push(workspace_root.join(&name));
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// Whether a directory name under the workspace root is a saved copy a
