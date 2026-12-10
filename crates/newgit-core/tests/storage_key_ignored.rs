@@ -138,3 +138,22 @@ fn history_whose_definitions_say_storage_still_composes() {
         .expect("docs");
     assert!(docs.git && !docs.encrypted_to_audience());
 }
+
+/// `root.toml` and `access.toml` as newgit 0.11.0's `init` wrote them, with
+/// `storage = "local"`, still count as untouched defaults: joining a
+/// project may replace them.
+#[test]
+fn a_default_definition_written_with_storage_is_still_the_default() {
+    use newgit_core::tracker::is_default_definition;
+    for definition in [TrackerDefinition::root(), TrackerDefinition::access()] {
+        let relative =
+            camino::Utf8PathBuf::from(format!(".newgit/trackers/{}.toml", definition.name));
+        let now = toml::to_string_pretty(&definition.to_file()).expect("serializes");
+        assert!(is_default_definition(&relative, &now), "{now}");
+        let (first, rest) = now.split_once('\n').expect("more than one line");
+        let old = format!("{first}\nstorage = \"local\"\n{rest}");
+        assert!(is_default_definition(&relative, &old), "{old}");
+        let edited = old.replace("project-devs", "public");
+        assert!(!is_default_definition(&relative, &edited), "{edited}");
+    }
+}

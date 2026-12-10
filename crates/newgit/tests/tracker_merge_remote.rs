@@ -31,7 +31,7 @@ fn local_main(fixture: &Fixture, tracker: &str) -> String {
 }
 
 #[test]
-fn merging_a_shared_remote_tracker_moves_its_main_on_the_remote() {
+fn merging_a_shared_tracker_moves_its_main_on_the_remote() {
     let (_guard, temp) = tempdir();
     let fixture = setup(&temp);
     // A page the remote serves, so `public` and plaintext (#338); encrypted

@@ -665,7 +665,17 @@ putting it in a workspace decrypts, and the workspace always holds plaintext
 - A teammate on a newgit older than this release sees ciphertext in their
   workspace, and a capture of theirs would push plaintext. Everyone sharing
   an encrypted tracker has to upgrade.
-- Trackers in Git and `public` trackers are not encrypted.
+- Trackers in Git and `public` trackers are not encrypted. The first time
+  a `public` tracker's history reaches the remote, newgit says so once.
+- No key, no network: when a tracker cannot be encrypted (nobody in its
+  audience has a key, or the remote is out of reach and this machine never
+  read its audience), `checkpoint` and `undo` still work. It is captured
+  unencrypted on this machine, the checkpoint's sync leaves it out with a
+  warning saying why, and the first checkpoint that can encrypt it does so
+  before sending it. A per-user tracker's `tracker merge` works offline
+  too; a shared tracker's `tracker merge` and `tracker pull` need the
+  remote. A remote that says you are someone other than your saved login
+  is not waited out: the capture stays here, and the sync is refused.
 
 ---
 

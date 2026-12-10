@@ -8,16 +8,39 @@
   spawning your checkpoint got nothing for that tracker, and the one
   remaining reason to choose it (the content never leaving the machine) is
   covered by encrypting to the audience. So the rule is the same for every
-  tracker. On upgrade, a tracker that said `storage = "local"` in a project
-  with a remote starts syncing at its next checkpoint, encrypted unless it
-  is `public`. Creating one no longer needs a remote: without one it stays
-  on this machine until a remote is added. A definition that still says
-  `storage` loads and the key is dropped, because every commit made before
-  now carries it and compose and split read definitions out of history.
+  tracker. Creating one no longer needs a remote: without one it stays on
+  this machine until a remote is added, and `tracker create` and `tracker
+  list` say so.
 
-  This repository's own `.newgit/trackers/*.toml` still say `storage` for
-  now: newgit 0.11.0 requires the key, so removing it before everyone runs
-  a newgit that ignores it would leave older clients unable to read the
-  definitions (or push this branch). A follow-up removes it from those
-  seven files once the installed newgit is built from a `main` with this
-  change.
+  What this means on upgrade, in a project with a remote, for a tracker
+  that said `storage = "local"`:
+
+  - It starts syncing at its next checkpoint, encrypted unless it is
+    `public`. A `public` one sends its whole history, unencrypted, and
+    says so once when it does.
+  - `newgit tracker merge` and `newgit tracker pull` of a shared one (any
+    audience but `user`) now use the network: a merge publishes its `main`
+    to the remote first and fails whole if it cannot, and a pull brings the
+    remote's `main` first.
+  - A database template's `db-snapshots` tracker is one of these, so its
+    dumps upload, encrypted, on every checkpoint that changes them.
+
+  None of this makes `checkpoint` or `undo` need the network. When a
+  tracker cannot be encrypted (nobody in its audience has a key, or the
+  remote cannot be reached and this machine never read who its audience
+  is), it is captured unencrypted on this machine, as with no remote, and
+  the checkpoint's sync leaves it out with a warning saying why. The first
+  checkpoint that can encrypt it does, then sends it. A per-user tracker's
+  `tracker merge` works offline too. The one exception is a remote that
+  names someone other than your saved login: the capture still stays on
+  this machine, but the sync is refused (the checkpoint exits 1), as
+  before, rather than waited out.
+
+  A definition that still says `storage` loads and the key is dropped,
+  because every commit made before now carries it and compose and split
+  read definitions out of history. This repository's own
+  `.newgit/trackers/*.toml` still say `storage` for now: newgit 0.11.0
+  requires the key, so removing it before everyone runs a newgit that
+  ignores it would leave older clients unable to read the definitions (or
+  push this branch). A follow-up removes it from those seven files once the
+  installed newgit is built from a `main` with this change.

@@ -439,7 +439,13 @@ while no remote was linked, or before encryption existed): the same content
 encrypted in a new history in its place, the plaintext rev kept on this
 machine, unsent, and said on stderr (#493). When that cannot happen, the
 refusal names the rev as the tracker's `main` and says `newgit tracker merge
-<tracker>`. Identities
+<tracker>`. Encryption never makes `checkpoint` or `undo` need the network:
+when a tracker cannot be encrypted (nobody in its audience has a key, or the
+remote is out of reach and this machine never read its audience), it is
+captured unencrypted on this machine, as with no remote, the checkpoint's
+sync leaves it out with a warning saying why, and the first checkpoint that
+can encrypt it does so before sending it. A `public` tracker's history
+reaching the remote for the first time is said once. Identities
 for sandboxes and cloud agents are #430. The reference's *Encrypted
 trackers* has the details.
 

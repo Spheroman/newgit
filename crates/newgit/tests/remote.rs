@@ -184,7 +184,7 @@ fn spawn_still_works_when_the_remote_is_unreachable() {
 }
 
 #[test]
-fn a_checkpoint_syncs_changed_trackers_remote_trackers_and_then_the_record() {
+fn a_checkpoint_syncs_changed_trackers_outside_git_and_then_the_record() {
     let (_guard, temp) = tempdir();
     let fixture = setup(&temp);
     // Two trackers outside Git: every one syncs when there is a remote.
@@ -519,8 +519,9 @@ fn a_teammate_spawns_a_checkpoint_running_with_their_own_keys() {
         "\n[workspace]\nroot = \"{}\"\n",
         temp.join("workspaces")
     ));
-    // Name the remote first, so trackers may be remote-stored; `remote add`
-    // below creates the project and seeds trunk with all of this.
+    // Name the remote first, so the trackers below sync from the start;
+    // `remote add` below creates the project and seeds trunk with all of
+    // this.
     text.push_str(&format!("\n[remote]\nurl = \"{}\"\n", remote.url));
     std::fs::write(&config, text).expect("write config");
     newgit_as(

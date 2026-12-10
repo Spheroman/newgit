@@ -761,8 +761,13 @@ impl TrackerDefinition {
 /// Whether `contents` at `relative` (from the project root) is a definition
 /// exactly as `newgit init` writes it by default: `root`'s or `access`'s, and
 /// nobody's edit. Joining a project may replace such a file, which a copy
-/// that could not join wrote for itself.
+/// that could not join wrote for itself. A `storage` line is not counted:
+/// newgit 0.11.0 and earlier wrote one, and it decides nothing now.
 pub fn is_default_definition(relative: &Utf8Path, contents: &str) -> bool {
+    let contents: String = contents
+        .split_inclusive('\n')
+        .filter(|line| !line.trim_start().starts_with("storage ="))
+        .collect();
     [TrackerDefinition::root(), TrackerDefinition::access()]
         .iter()
         .any(|definition| {

@@ -1728,6 +1728,7 @@ fn spawn(args: SpawnArgs) -> Result<()> {
                 "endpoint": outcome.branch.remote.as_ref().map(|remote| &remote.endpoint),
                 "remote_warning": outcome.remote_warning,
                 "projection_warning": outcome.projection_warning,
+                "unfetched_warning": outcome.unfetched_warning,
                 "behind": outcome.behind.iter().map(|(tracker, count, follow)| serde_json::json!({
                     "tracker": tracker, "commits": count, "follow": follow,
                 })).collect::<Vec<_>>(),
@@ -1794,6 +1795,9 @@ fn spawn(args: SpawnArgs) -> Result<()> {
     print_left_behind(&outcome.left_behind);
     if let Some(warning) = &outcome.projection_warning {
         println!("  trackers:  the project root's commits were not split ({warning})");
+    }
+    if let Some(warning) = &outcome.unfetched_warning {
+        println!("  trackers:  {warning}");
     }
     for (tracker, count, follow) in &outcome.behind {
         println!(
@@ -3135,17 +3139,24 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
                 "Created tracker `{name}` at {}",
                 display_path(&root, &outcome.path)
             );
-            if audience == "public" {
-                println!(
+            match (manager.remote_link(), audience == "public") {
+                (Some(_), true) => println!(
                     "  plaintext: it is `public`, so its content syncs to the project's remote \
                      unencrypted, for anyone to read"
-                );
-            } else {
-                println!(
+                ),
+                (Some(_), false) => println!(
                     "  encrypted: its content syncs to the project's remote encrypted to its \
                      audience's SSH keys on GitHub before it leaves this machine, so the remote \
                      stores ciphertext (file names, sizes and commit metadata stay readable)"
-                );
+                ),
+                (None, true) => println!(
+                    "  local:     it stays on this machine until the project has a remote; then \
+                     it syncs there unencrypted, since it is `public`"
+                ),
+                (None, false) => println!(
+                    "  local:     it stays on this machine until the project has a remote; then \
+                     it syncs there encrypted to its audience's SSH keys on GitHub"
+                ),
             }
             println!("  add paths with: newgit tracker track {name} <path>...");
             println!("  {REFERENCE_POINTER}");
@@ -3263,7 +3274,10 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
                             "parent": definition.parent.as_deref().map(path),
                             "paths": definition.paths,
                             "git": definition.git,
-                            "encrypted": definition.encrypted_to_audience(),
+                            // Only what leaves the machine is encrypted:
+                            // with no remote, nothing does.
+                            "encrypted": definition.encrypted_to_audience()
+                                && manager.remote_link().is_some(),
                             "role": definition.role,
                             "priority": definition.priority,
                             "from": definition.from.as_deref().map(path),
@@ -3407,8 +3421,11 @@ fn tracker(mut command: TrackerCommand) -> Result<()> {
                         _ => definition.audience.clone(),
                     };
                     // Said for every tracker whose content is encrypted
-                    // before it leaves this machine (#338).
-                    if definition.encrypted_to_audience() {
+                    // before it leaves this machine (#338); with no remote,
+                    // a tracker outside Git does not leave it.
+                    if !definition.git && manager.remote_link().is_none() {
+                        audience.push_str(", this machine only");
+                    } else if definition.encrypted_to_audience() {
                         audience.push_str(", encrypted");
                     }
                     let mut paths = if definition.owns_everything() {

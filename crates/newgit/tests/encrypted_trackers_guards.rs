@@ -146,7 +146,9 @@ fn a_public_tracker_never_encrypted_needs_no_confirmation() {
 }
 
 /// A remote that answers `GET /v1/me` with another login does not get a
-/// per-user tracker encrypted to that login's keys.
+/// per-user tracker encrypted to that login's keys. The capture stays on
+/// this machine, so local work never fails, and sending it is refused (not
+/// waited out, as a missing key or network is) until the answer is true.
 #[test]
 fn a_remote_lying_about_who_you_are_is_refused() {
     let (_guard, temp) = tempdir();
@@ -166,10 +168,24 @@ fn a_remote_lying_about_who_you_are_is_refused() {
     fixture.remote.state.lock().expect("state").me_as = Some("eve".to_owned());
     std::fs::write(solo.join(".env.mine"), SECRET).expect("write");
     let capture = fixture.newgit(&solo, &["tracker", "capture", "mine"]);
-    assert!(!capture.status.success(), "{}", all(&capture));
     let said = all(&capture);
+    assert!(capture.status.success(), "{said}");
+    assert!(said.contains("kept on this machine unencrypted"), "{said}");
     assert!(said.contains("`eve`"), "{said}");
     assert!(said.contains("logged in as `jack`"), "{said}");
+    let checkpoint = fixture.newgit(&solo, &["checkpoint"]);
+    let said = all(&checkpoint);
+    assert!(
+        !checkpoint.status.success(),
+        "refused, not waited out: {said}"
+    );
+    assert!(said.contains("Checkpoint ckpt_"), "kept here: {said}");
+    assert!(said.contains("logged in as `jack`"), "{said}");
+    assert!(
+        !fixture.remote.repo("jack.store.t.mine.eve").exists()
+            && !fixture.remote.repo("jack.store.t.mine.jack").exists(),
+        "nothing of it was sent: {said}"
+    );
 
     // Answering truthfully again, it is encrypted to jack.
     fixture.remote.state.lock().expect("state").me_as = None;
