@@ -9269,6 +9269,10 @@ impl BranchManager {
                 branch.name
             )));
         }
+        // What an earlier eviction or remove moved aside and could not
+        // delete, its caches put away first: before anything is stopped or
+        // changed, so the error it gives ("Nothing was changed") is true.
+        let mut caches = self.clear_trash(&branch)?;
         // An evicted instance's workspace path holds only its marker, unless
         // something was written there after a restore failed or was cut
         // short; no checkpoint holds that.
@@ -9368,7 +9372,6 @@ impl BranchManager {
         // Moved aside first, as an eviction does: whether a cache is the
         // project's last copy is decided once this workspace no longer holds
         // it, so a remove beside it does not count on this one's.
-        let mut caches = self.clear_trash(&branch)?;
         let trash = self.evict_trash(&branch);
         if std::fs::symlink_metadata(&branch.workspace_path).is_ok() {
             std::fs::rename(&branch.workspace_path, &trash)
@@ -10232,7 +10235,7 @@ impl BranchManager {
             }
             outcome.orphan_workspaces.push(orphan);
         }
-        for stray in crate::cleanup::stray_files(&workspace_root, &claimed)? {
+        for stray in crate::cleanup::stray_files(&workspace_root)? {
             if !dry_run {
                 std::fs::remove_file(&stray).map_err(|source| NewgitError::io(&stray, source))?;
             }
@@ -10241,10 +10244,7 @@ impl BranchManager {
         // The last copies of build caches go with the archived checkpoints,
         // or once no instance is left to want them.
         if !dry_run && (archived == ArchivedCheckpoints::Purge || live.is_empty()) {
-            let _ = crate::evict::delete_tree(&self.store.paths().metadata_root.join("caches"));
-        } else if !dry_run && self.store.paths().metadata_root.join("caches").exists() {
-            // Finishes a swap of a stored copy a crash cut short.
-            drop(self.cache_store().lock());
+            let _ = self.cache_store().empty();
         }
 
         // Stale pid numbers: retired to `stopped` in place, not removed —

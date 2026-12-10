@@ -52,9 +52,11 @@ inside a workspace):
   still in the directory (run it from outside the workspace). Not kept, and
   said first: reflogs other than the stash's, intent-to-add entries,
   hand-set assume-unchanged/skip-worktree flags, setuid/setgid/sticky bits,
-  and hand-set values on config keys newgit sets itself. Build output a
-  resource declares `disposable` (`disposable = ["target"]`, #447) is
-  dropped with the workspace instead of refusing, and named (`disposed` in
+  and hand-set values on config keys newgit sets itself. A build cache (a
+  directory with a `CACHEDIR.TAG`, such as Cargo's `target/`) is dropped
+  on its own, the project's last copy kept in `.newgit/caches/`. Other
+  build output a resource declares `disposable` (`disposable = ["dist"]`,
+  #447) is dropped with the workspace instead of refusing, and named (`disposed` in
   `--json`, and in `status`); the build refills it. Evicting frees an
   untracked file's blob only once a restore brought the checkpoint holding
   it back, a later eviction supersedes it, `newgit cleanup` collects it,

@@ -1,6 +1,6 @@
 //! Build caches under pressure: tracker content that carries a tag, two
-//! commands at once, crashes part way, paths Git cannot be asked about, and
-//! the cache store never keeping a copy a workspace has.
+//! commands at once, a crash after the move aside, paths Git cannot be
+//! asked about, and the cache store never keeping a copy a workspace has.
 
 mod evict_support;
 
@@ -196,41 +196,6 @@ fn a_crash_after_the_move_aside_keeps_the_cache_for_cleanup() {
     assert_eq!(read(&ws.join("target/debug/build")), "built\n");
 }
 
-/// Killed part way through replacing a stored copy, at each step: the
-/// next change to the store finishes it, and the new copy is the one kept.
-#[test]
-fn a_crash_while_replacing_a_stored_copy_loses_neither() {
-    for point in ["cache-store-staged", "cache-store-swapped-out"] {
-        let (_guard, temp) = tempdir("caches-kill-swap");
-        let store = setup(&temp);
-        let repo = store.paths().project_root.clone();
-        // Spawned first, so neither takes the stored copy made below.
-        newgit_ok(&repo, &["spawn", "keeper"]);
-        newgit_ok(&repo, &["spawn", "x"]);
-        cache(&temp.join("workspaces/x/target"), "new\n");
-        let stored = store.paths().metadata_root.join("caches/target");
-        cache(&stored, "old\n");
-
-        let killed = newgit_env(&repo, &["remove", "x"], &[("NEWGIT_TEST_KILL_AT", point)]);
-        assert_eq!(killed.status.code(), Some(137), "{point}");
-        // A copy is there at every moment, under some name.
-        let caches = store.paths().metadata_root.join("caches");
-        let held = [
-            stored.clone(),
-            caches.join(".newgit-incoming/target"),
-            caches.join(".newgit-outgoing/target"),
-        ];
-        assert!(
-            held.iter().any(|copy| copy.join("debug/build").exists()),
-            "{point}"
-        );
-
-        newgit_ok(&repo, &["cleanup"]);
-        assert_eq!(read(&stored.join("debug/build")), "new\n", "{point}");
-        assert_eq!(names_in(&caches), ["target"], "{point}");
-    }
-}
-
 /// The store's copy is moved into the workspace that wants it, so the
 /// store never holds one a workspace has; a sibling's is cloned.
 #[test]
@@ -280,7 +245,11 @@ fn a_cache_three_levels_down_works_everywhere() {
         let out = json_of(&newgit_ok(&repo, &["remove", "y", "--json"]));
         assert_eq!(
             out["caches"],
-            json!([{ "path": "crates/foo/target", "action": "dropped" }])
+            json!([{
+                "path": "crates/foo/target",
+                "action": "dropped",
+                "why": "another workspace has one",
+            }])
         );
     } else {
         assert_eq!(out["caches"][0]["action"], "not seeded");
@@ -411,28 +380,22 @@ fn a_venv_is_found_by_the_same_two_levels_as_git() {
     assert!(!temp.join("workspaces/y/envs").exists());
 }
 
-/// Cleanup collects what the old layout and a cut-short seeding left in
-/// the workspace root.
+/// Cleanup collects the template locks the old layout left in the
+/// workspace root.
 #[test]
-fn cleanup_collects_stray_locks_and_probes() {
+fn cleanup_collects_stray_locks() {
     let (_guard, temp) = tempdir("caches-strays");
     let store = setup(&temp);
     let repo = store.paths().project_root.clone();
     newgit_ok(&repo, &["spawn", "x"]);
     let root = temp.join("workspaces");
-    for stray in [
-        ".source-template.lock",
-        ".source-template-abc123.lock",
-        ".gone.seeding.probe",
-    ] {
+    for stray in [".source-template.lock", ".source-template-abc123.lock"] {
         std::fs::write(root.join(stray), "").expect("write");
     }
-    // One beside a live workspace is that seeding's own.
-    std::fs::write(root.join(".x.seeding.probe"), "").expect("write");
     newgit_ok(&repo, &["cleanup"]);
     let left: Vec<String> = names_in(&root)
         .into_iter()
-        .filter(|name| name.ends_with(".lock") || name.ends_with(".probe"))
+        .filter(|name| name.ends_with(".lock"))
         .collect();
-    assert_eq!(left, [".x.seeding.probe"]);
+    assert!(left.is_empty(), "{left:?}");
 }

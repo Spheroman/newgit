@@ -163,7 +163,11 @@ fn a_venv_is_never_seeded() {
     let out = json_of(&newgit_ok(&repo, &["stop", "--evict", "x", "--json"]));
     assert_eq!(
         out["caches"],
-        json!([{ "path": ".venv", "action": "dropped" }])
+        json!([{
+            "path": ".venv",
+            "action": "dropped",
+            "why": "a venv names its own path, so it is never stored",
+        }])
     );
     assert!(!store.paths().metadata_root.join("caches/.venv").exists());
 }

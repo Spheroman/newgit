@@ -831,7 +831,11 @@ down (`target`, `crates/foo/target`), goes with `stop --evict` and
 can be rebuilt, so a folder you tag yourself goes the same way, and the
 output says the tag is why. When no other workspace of the project has
 that path, it is moved into `.newgit/caches/` instead of deleted, so the
-project's last copy survives. `spawn` and `start` fill a missing cache
+project's last copy survives; where the store already has one, it keeps
+that one and this copy is dropped, saying why. Only a directory Git
+ignores counts, not one whose tag file alone it ignores. A cache is a
+cache even where a resource also declares it `disposable`. `spawn` and
+`start` fill a missing cache
 before anything runs in the workspace: the copy in `.newgit/caches/` is
 moved in, so the store never keeps a copy a workspace has; otherwise the
 freshest copy in another workspace is cloned copy-on-write, and where the
@@ -842,12 +846,13 @@ a tagged directory with a `.git` near its top holds work, so it is not a
 cache. `cleanup --purge-archived` empties the store, and so does plain
 `cleanup` once no instance is left.
 
-Other ignored output makes `newgit stop --evict` refuse. Declare it:
+Other ignored output makes `newgit stop --evict` refuse. Build output
+with no tag that its tool refills is declared:
 
 ```toml
 # .newgit/resources/build-output.toml
 ownership = "workspace"
-disposable = ["target", ".next/cache"]
+disposable = ["dist", ".next/cache"]
 ```
 
 That is the whole resource: no actions, no `[identity]`, no hooks. An

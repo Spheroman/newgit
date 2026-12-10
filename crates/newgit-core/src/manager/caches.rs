@@ -79,37 +79,43 @@ impl BranchManager {
             .unwrap_or_default()
             .into_iter()
             .map(|other| other.workspace_path)
+            // `root` is a workspace's own path when an interrupted
+            // `start` left its copy there ([`Self::recover_caches`]).
             .filter(|other| other != root)
             .collect();
         paths
             .iter()
             .map(|path| {
+                let from = root.join(path);
                 let held = workspaces
                     .iter()
                     .any(|other| crate::caches::is_cache(&other.join(path)));
-                let from = root.join(path);
-                let stored =
-                    !held && crate::caches::seedable(&from) && store.put(path, &from).is_ok();
+                let put = if held {
+                    Err("another workspace has one".to_owned())
+                } else if !crate::caches::seedable(&from) {
+                    Err("a venv names its own path, so it is never stored".to_owned())
+                } else {
+                    store.put(path, &from)
+                };
                 CacheChange {
                     path: path.clone(),
-                    what: if stored {
-                        CacheWhat::Stored
-                    } else {
-                        CacheWhat::Dropped
+                    what: match put {
+                        Ok(()) => CacheWhat::Stored,
+                        Err(why) => CacheWhat::Dropped { why },
                     },
                 }
             })
             .collect()
     }
 
-    /// The caches in `root`, a workspace moved aside and about to be
-    /// deleted (an eviction or a remove a crash cut short), put away as
-    /// [`Self::put_away_caches`] does. Found again, since what the
-    /// interrupted command found is gone with it.
+    /// The caches in `root`, put away as [`Self::put_away_caches`] does,
+    /// before `root` is deleted or saved aside: a workspace an eviction or
+    /// a remove moved aside and was cut short before deleting, or one an
+    /// interrupted or failed `start` left at its path, with the store's
+    /// copy moved in. Found again, since what the command that was cut
+    /// short found is gone with it.
     pub(super) fn recover_caches(&self, root: &Utf8Path) -> Vec<CacheChange> {
-        let found = self
-            .with_not_caches(|rules| crate::caches::find(root, rules))
-            .unwrap_or_default();
+        let found = self.with_not_caches(|rules| crate::caches::find(root, rules));
         self.put_away_caches(root, &found)
     }
 }

@@ -369,14 +369,23 @@ pub fn orphan_workspaces(
             continue;
         }
         // A cache clone a seeding cut short left beside a workspace that is
-        // gone; one beside a live workspace is that seeding's own, and the
-        // next one replaces it.
+        // gone, marked as newgit's own; one beside a live workspace is that
+        // seeding's, and the next one replaces it. One without the marker
+        // newgit did not make.
         if let Some(owner) = dir
             .file_name()
             .and_then(|name| name.strip_prefix('.')?.strip_suffix(".seeding"))
         {
-            if !claimed.contains(dir.with_file_name(owner).as_path()) {
+            if claimed.contains(dir.with_file_name(owner).as_path()) {
+                continue;
+            }
+            if dir.join(crate::caches::SEEDING_MARKER).is_file() {
                 orphans.push(dir);
+            } else {
+                warnings.push(format!(
+                    "{dir} is named like newgit's build cache clone but has no marker, so \
+                     newgit did not remove it — delete it yourself if it is junk"
+                ));
             }
             continue;
         }
@@ -398,17 +407,8 @@ pub fn orphan_workspaces(
 }
 
 /// Files newgit left under the workspace root that nothing uses: a
-/// template's lock from before locks moved to `.newgit/local/`, and the
-/// probe a seeding beside a workspace that is gone made to see whether the
-/// filesystem clones.
-pub fn stray_files(
-    workspace_root: &Utf8Path,
-    branches: &[BranchInstance],
-) -> Result<Vec<Utf8PathBuf>> {
-    let claimed: BTreeSet<&Utf8Path> = branches
-        .iter()
-        .map(|branch| branch.workspace_path.as_path())
-        .collect();
+/// template's lock from before locks moved to `.newgit/local/`.
+pub fn stray_files(workspace_root: &Utf8Path) -> Result<Vec<Utf8PathBuf>> {
     let entries = match std::fs::read_dir(workspace_root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -422,14 +422,8 @@ pub fn stray_files(
         let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
             continue;
         };
-        let path = workspace_root.join(&name);
-        let old_lock = name.strip_suffix(".lock").is_some_and(is_template_name);
-        let probe = name
-            .strip_prefix('.')
-            .and_then(|name| name.strip_suffix(".seeding.probe"))
-            .is_some_and(|owner| !claimed.contains(workspace_root.join(owner).as_path()));
-        if old_lock || probe {
-            out.push(path);
+        if name.strip_suffix(".lock").is_some_and(is_template_name) {
+            out.push(workspace_root.join(&name));
         }
     }
     out.sort();

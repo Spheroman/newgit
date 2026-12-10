@@ -67,7 +67,7 @@ working directory outside the workspace: run from inside, it refuses, since
 the directory would be deleted under the caller. A Rust workspace is
 freed with no setup: `target/` is a build cache (`CACHEDIR.TAG`), so the
 eviction drops it, or keeps the project's last copy in `.newgit/caches/`,
-and `start` clones it back copy-on-write. Each settle/unsettle
+and `start` moves it back. Each settle/unsettle
 cycle leaves an evict checkpoint behind, often the only checkpoint of that
 turn's end state. `newgit cleanup` collects one only after an unsettle
 restored it and a later settle superseded it (#446), never the one a

@@ -142,6 +142,12 @@ impl BranchManager {
                 )));
             }
             let mut outcome = self.stop_instance(&branch.name)?;
+            // An eviction cut short after its move aside: what it moved
+            // goes, its caches first.
+            match self.clear_trash(&branch) {
+                Ok(recovered) => outcome.caches = recovered,
+                Err(error) => outcome.warnings.push(error.to_string()),
+            }
             outcome.workspace = Some(WorkspaceChange::AlreadyEvicted { checkpoint });
             outcome.warnings.extend(self.saved_copy_notices(&branch));
             return Ok(outcome);
@@ -428,20 +434,12 @@ impl BranchManager {
                 .iter()
                 .map(|discarded| Utf8PathBuf::from(discarded.to_string()))
                 .collect();
-            let example = plan
-                .discarded
-                .iter()
-                .find(|discarded| discarded.dir)
-                .unwrap_or(&plan.discarded[0])
-                .path
-                .clone();
             return Err(NewgitError::Unsupported(format!(
                 "not evicting `{name}`: {} {} ignored, owned by no tracker outside Git, and \
                  rebuilt by no resource, so no checkpoint holds {} and it would not come back. \
-                 Build output its tool refills is disposable: declare it in a resource, \
-                 `.newgit/resources/build-output.toml` holding `ownership = \"workspace\"` and \
-                 `disposable = [\"{example}\"]` (`newgit reference resource`), and a plain \
-                 `--evict` drops it. Keep what should come back in a tracker (`newgit tracker \
+                 A build cache, a directory holding a `CACHEDIR.TAG` (Cargo writes one), goes \
+                 on its own. Other build output its tool refills is declared `disposable` in a \
+                 resource (`newgit reference resource`), and a plain `--evict` drops it. Keep what should come back in a tracker (`newgit tracker \
                  track`), or `newgit stop --evict --discard-ignored` evicts anyway and loses {}",
                 list_paths(&named),
                 if named.len() == 1 { "is" } else { "are" },
@@ -514,17 +512,12 @@ impl BranchManager {
                 .into_iter()
                 .filter(|(path, _)| !under_rebuilt(path))
                 .collect();
+        // A cache is a cache whether or not it is also declared
+        // `disposable`: its last copy is kept.
         let caches: Vec<Utf8PathBuf> = self
             .with_not_caches(|rules| crate::caches::find(&branch.workspace_path, rules))
-            .map_err(|error| {
-                NewgitError::Unsupported(format!(
-                    "not evicting `{}`: which of its directories are build caches could not be \
-                     told ({error}). Nothing was changed",
-                    branch.name
-                ))
-            })?
             .into_iter()
-            .filter(|path| disposable_of(path).is_none() && !under_rebuilt(path))
+            .filter(|path| !under_rebuilt(path))
             .collect();
         let under_cache = |path: &Utf8Path| caches.iter().any(|cache| path.starts_with(cache));
         let entries: Vec<(Utf8PathBuf, bool)> = entries
@@ -985,6 +978,9 @@ impl BranchManager {
                     branch.name, branch.name
                 )));
             }
+            // The store's copy a restore moved in goes back first, or the
+            // saved copy would strand the project's last one.
+            caches.extend(self.recover_caches(&workspace));
             self.save_aside(
                 &branch,
                 "interrupted-restore",
@@ -1038,6 +1034,7 @@ impl BranchManager {
                 // marker's directory) may have written there while it ran.
                 let back = (|| -> Result<()> {
                     if workspace.exists() && !crate::materializer::is_evicted_stub(&workspace) {
+                        self.recover_caches(&workspace);
                         self.save_aside(
                             &branch,
                             "restore-failed",

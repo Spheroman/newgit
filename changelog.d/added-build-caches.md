@@ -7,7 +7,9 @@
   the stored copy back in; where the filesystem cannot clone, nothing is
   copied. A venv is never cloned, a tagged directory holding a Git
   repository is not a cache, and neither is a path a tracker other than
-  `root` owns. `--json` reports them in a new `caches` list on `spawn`,
+  `root` owns or a directory whose tag file alone is ignored. A cache
+  also declared `disposable` is still a cache. Each dropped cache says
+  why. `--json` reports them in a new `caches` list on `spawn`,
   `spawn --from-checkpoint`, `start`, `stop` and `remove`.
 
   On one machine, 14 Rust workspaces held 121.5 GiB of `target/` and

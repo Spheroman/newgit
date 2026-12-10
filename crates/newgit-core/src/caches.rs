@@ -109,10 +109,14 @@ pub fn tracker_owned(trackers: &[TrackerDefinition], path: &Utf8Path) -> bool {
             .any(|definition| definition.paths.iter().any(|claim| claim.starts_with(path)))
 }
 
-/// What newgit keeps beside a cache store's copies while it swaps one: the
-/// copy coming in, and the one it replaces. Never caches themselves.
-const INCOMING: &str = ".newgit-incoming";
-const OUTGOING: &str = ".newgit-outgoing";
+/// A name asked of Git beside the tag, which no directory holds: a cache's
+/// directory is ignored only when both are, not just its tag file (a
+/// `.gitignore` naming `CACHEDIR.TAG` ignores the file alone).
+const PROBE: &str = ".newgit-probe";
+
+/// The file in a `.<workspace>.seeding` directory that says newgit made it,
+/// so cleanup deletes only what it provably made.
+pub const SEEDING_MARKER: &str = ".newgit-seeding";
 
 /// The caches among the directories in `root`'s top [`DEPTH`] levels, by
 /// path in `root`: each directory's name listed and checked for a tag,
@@ -136,7 +140,7 @@ fn near_top(root: &Utf8Path, rules: &NotCaches<'_>) -> Vec<Utf8PathBuf> {
                 let Some(name) = child.file_name().to_str().map(ToOwned::to_owned) else {
                     continue;
                 };
-                if depth == 1 && [".git", INCOMING, OUTGOING].contains(&name.as_str()) {
+                if depth == 1 && name == ".git" {
                     continue;
                 }
                 let path = parent.join(&name);
@@ -161,17 +165,14 @@ fn near_top(root: &Utf8Path, rules: &NotCaches<'_>) -> Vec<Utf8PathBuf> {
 
 /// The caches in `workspace` an eviction or a remove drops: those within
 /// [`DEPTH`] levels that `rules` allows and that the workspace's Git
-/// ignores. An error is Git's own, when it could not say.
-pub fn find(workspace: &Utf8Path, rules: &NotCaches<'_>) -> Result<Vec<Utf8PathBuf>, String> {
+/// ignores. One Git could not be asked about is not one.
+pub fn find(workspace: &Utf8Path, rules: &NotCaches<'_>) -> Vec<Utf8PathBuf> {
     let found = near_top(workspace, rules);
-    let ignored = ignored_in(workspace, found.iter().map(Utf8PathBuf::as_path).collect())?;
-    let mut out: Vec<Utf8PathBuf> = found
+    let answer = ignored_in(workspace, found.iter().map(Utf8PathBuf::as_path).collect());
+    found
         .into_iter()
-        .filter(|path| ignored.contains(path))
-        .collect();
-    out.sort();
-    out.dedup();
-    Ok(out)
+        .filter(|path| answer.ignored.contains(path))
+        .collect()
 }
 
 /// The caches in the cache store `store`, by their workspace path.
@@ -180,8 +181,9 @@ pub fn in_store(store: &Utf8Path) -> Vec<Utf8PathBuf> {
 }
 
 /// Whether Git in `workspace` can be asked about `path`: nothing on the way
-/// to it (itself included) is a symlink or another repository (a
-/// submodule), either of which makes `git check-ignore` stop at once.
+/// to it (itself included) is a symlink or another repository on disk,
+/// either of which makes `git check-ignore` stop at once. A gitlink Git
+/// knows only from its index is found by asking ([`ignored_in`]).
 fn askable(workspace: &Utf8Path, path: &Utf8Path) -> bool {
     let mut at = workspace.to_path_buf();
     for component in path.components() {
@@ -198,22 +200,54 @@ fn askable(workspace: &Utf8Path, path: &Utf8Path) -> bool {
     true
 }
 
-/// Which of `paths` `workspace`'s Git ignores, asked once: a cache is only
-/// ever one where it is ignored, never where `git add -A` would take it.
-/// One Git cannot be asked about ([`askable`]) is not ignored. An error is
-/// what Git said when it failed.
-fn ignored_in(
-    workspace: &Utf8Path,
-    paths: BTreeSet<&Utf8Path>,
-) -> Result<BTreeSet<Utf8PathBuf>, String> {
-    use std::io::Write as _;
+/// What `workspace`'s Git said of some paths.
+#[derive(Debug, Default)]
+struct Answer {
+    /// The ones it ignores, the directory and not only its tag.
+    ignored: BTreeSet<Utf8PathBuf>,
+    /// The ones it could not be asked about, with what it said.
+    failed: BTreeMap<Utf8PathBuf, String>,
+}
+
+/// Which of `paths` `workspace`'s Git ignores: a cache is only ever one
+/// where it is ignored, never where `git add -A` would take it. Asked once;
+/// when that fails (a path in a submodule only the index knows), each path
+/// is asked alone, so a bad one costs only itself. One that is not
+/// [`askable`] is not ignored.
+fn ignored_in(workspace: &Utf8Path, paths: BTreeSet<&Utf8Path>) -> Answer {
     let paths: Vec<&Utf8Path> = paths
         .into_iter()
         .filter(|path| askable(workspace, path))
         .collect();
     if paths.is_empty() {
-        return Ok(BTreeSet::new());
+        return Answer::default();
     }
+    if let Ok(ignored) = check_ignore(workspace, &paths) {
+        return Answer {
+            ignored,
+            failed: BTreeMap::new(),
+        };
+    }
+    let mut answer = Answer::default();
+    for path in paths {
+        match check_ignore(workspace, &[path]) {
+            Ok(ignored) => answer.ignored.extend(ignored),
+            Err(why) => {
+                answer.failed.insert(path.to_path_buf(), why);
+            }
+        }
+    }
+    answer
+}
+
+/// One `git check-ignore --stdin` in `workspace`, asking of each of
+/// `paths` its tag and [`PROBE`]: the paths both are ignored for. An error
+/// is what Git said when it failed.
+fn check_ignore(
+    workspace: &Utf8Path,
+    paths: &[&Utf8Path],
+) -> Result<BTreeSet<Utf8PathBuf>, String> {
+    use std::io::Write as _;
     let mut child = crate::git::command()
         .args(["-C", workspace.as_str(), "check-ignore", "-z", "--stdin"])
         .stdin(std::process::Stdio::piped())
@@ -221,11 +255,11 @@ fn ignored_in(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|error| format!("`git check-ignore` did not run ({error})"))?;
-    // A path is asked as its tag file, so a rule like `target/` (a
-    // directory) matches before the directory exists.
+    // Files in the directory, not the directory, so a rule like `target/`
+    // matches before the directory exists here.
     let input: Vec<u8> = paths
         .iter()
-        .flat_map(|path| format!("{}\0", path.join(TAG)).into_bytes())
+        .flat_map(|path| format!("{}\0{}\0", path.join(TAG), path.join(PROBE)).into_bytes())
         .collect();
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(&input);
@@ -240,10 +274,16 @@ fn ignored_in(
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
+    let said: BTreeSet<String> = String::from_utf8_lossy(&output.stdout)
         .split('\0')
-        .filter_map(|line| line.strip_suffix(&format!("/{TAG}")))
-        .map(Utf8PathBuf::from)
+        .map(ToOwned::to_owned)
+        .collect();
+    Ok(paths
+        .iter()
+        .filter(|path| {
+            said.contains(path.join(TAG).as_str()) && said.contains(path.join(PROBE).as_str())
+        })
+        .map(|path| path.to_path_buf())
         .collect())
 }
 
@@ -319,8 +359,7 @@ impl CacheStore {
         Self { dir, lock }
     }
 
-    /// Take the store's lock, held until the file is dropped, and finish
-    /// a swap a crash cut short.
+    /// Take the store's lock, held until the file is dropped.
     pub fn lock(&self) -> std::io::Result<std::fs::File> {
         if let Some(parent) = self.lock.parent() {
             std::fs::create_dir_all(parent)?;
@@ -331,56 +370,74 @@ impl CacheStore {
             .write(true)
             .open(&self.lock)?;
         file.lock()?;
-        self.finish_swaps();
         Ok(file)
     }
 
-    /// Put each copy left coming in where it goes, over the one there, and
-    /// delete what was replaced: a copy is only ever deleted once the one
-    /// replacing it is in place. Under the lock.
-    fn finish_swaps(&self) {
-        let incoming = self.dir.join(INCOMING);
-        let outgoing = self.dir.join(OUTGOING);
-        for path in near_top(&incoming, &NotCaches::default()) {
-            let to = self.dir.join(&path);
-            let aside = outgoing.join(&path);
-            let moved = (|| -> std::io::Result<()> {
-                if std::fs::symlink_metadata(&to).is_ok() {
-                    crate::evict::delete_tree(&aside)?;
-                    if let Some(parent) = aside.parent() {
-                        std::fs::create_dir_all(parent)?;
-                    }
-                    std::fs::rename(&to, &aside)?;
-                    crate::evict::kill_point("cache-store-swapped-out");
-                }
-                if let Some(parent) = to.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::rename(incoming.join(&path), &to)
-            })();
-            if moved.is_err() {
-                return;
+    /// Move the cache `from` into the store as `path`'s copy. Under the
+    /// lock. Never over or beside another copy: a copy of `path`, or of a
+    /// path inside or around it, already there is kept, and this one is
+    /// not taken, a slightly older copy being as good. An error says why.
+    pub fn put(&self, path: &Utf8Path, from: &Utf8Path) -> Result<(), String> {
+        for stored in in_store(&self.dir) {
+            if stored == path {
+                return Err("the store already has one".to_owned());
+            }
+            if path.starts_with(&stored) {
+                return Err(format!("the store holds `{stored}`, which contains it"));
+            }
+            if stored.starts_with(path) {
+                return Err(format!("the store holds `{stored}`, inside it"));
             }
         }
-        let _ = crate::evict::delete_tree(&outgoing);
-        let _ = crate::evict::delete_tree(&incoming);
+        let to = self.dir.join(path);
+        if std::fs::symlink_metadata(&to).is_ok() {
+            return Err(format!("{to} is already there, and is not a cache"));
+        }
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("{parent} could not be made ({error})"))?;
+        }
+        std::fs::rename(from, &to).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::CrossesDevices {
+                format!(
+                    "the cache store, {}, is on another volume, and a cache is moved there, \
+                     never copied",
+                    self.dir
+                )
+            } else {
+                format!("it could not be moved into the cache store ({error})")
+            }
+        })
     }
 
-    /// Move the cache `from` into the store as `path`'s copy, replacing an
-    /// older one only once it is in. Under the lock, on the same volume.
-    pub fn put(&self, path: &Utf8Path, from: &Utf8Path) -> std::io::Result<()> {
-        let staged = self.dir.join(INCOMING).join(path);
-        crate::evict::delete_tree(&staged)?;
-        if let Some(parent) = staged.parent() {
-            std::fs::create_dir_all(parent)?;
+    /// Empty the store: moved aside under the lock, deleted once it is
+    /// released, so nothing waits on the lock while gigabytes go.
+    pub fn empty(&self) -> std::io::Result<()> {
+        let parent = self
+            .lock
+            .parent()
+            .map_or_else(|| Utf8PathBuf::from("."), Utf8Path::to_path_buf);
+        let prefix = "caches.deleting-";
+        {
+            let _lock = self.lock()?;
+            if std::fs::symlink_metadata(&self.dir).is_ok() {
+                std::fs::rename(
+                    &self.dir,
+                    parent.join(format!("{prefix}{}", std::process::id())),
+                )?;
+            }
         }
-        std::fs::rename(from, &staged)?;
-        crate::evict::kill_point("cache-store-staged");
-        self.finish_swaps();
-        if std::fs::symlink_metadata(&staged).is_ok() {
-            return Err(std::io::Error::other(format!(
-                "{staged} could not be moved into place; the next change to the store does it"
-            )));
+        // This one's, and any a cleanup cut short left.
+        for entry in std::fs::read_dir(&parent)?.flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(prefix))
+            {
+                let _ = crate::evict::delete_tree(
+                    &parent.join(entry.file_name().to_string_lossy().as_ref()),
+                );
+            }
         }
         Ok(())
     }
@@ -415,8 +472,9 @@ pub struct CacheChange {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 pub enum CacheWhat {
-    /// Deleted with the workspace: another workspace holds this path's.
-    Dropped,
+    /// Deleted with the workspace, for `why`: another workspace has one,
+    /// the store already has one, or the store could not take it.
+    Dropped { why: String },
     /// Moved into the project's cache store: it was the last copy.
     Stored,
     /// Put into a new workspace from `from`: cloned from another
@@ -441,11 +499,12 @@ impl std::fmt::Display for CacheChange {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let path = &self.path;
         match &self.what {
-            CacheWhat::Dropped => write!(
-                f,
-                "`{path}` has a CACHEDIR.TAG; dropped as a build cache (another workspace has \
-                 one)"
-            ),
+            CacheWhat::Dropped { why } => {
+                write!(
+                    f,
+                    "`{path}` has a CACHEDIR.TAG; dropped as a build cache ({why})"
+                )
+            }
             CacheWhat::Stored => write!(
                 f,
                 "`{path}` has a CACHEDIR.TAG; moved to the project's cache store as a build \
@@ -481,10 +540,6 @@ pub fn seed(
     rules: &NotCaches<'_>,
 ) -> Vec<CacheChange> {
     use rayon::prelude::*;
-    // A swap a crash cut short is finished before the store is read.
-    if store.dir.exists() {
-        drop(store.lock());
-    }
     let found: Vec<(Utf8PathBuf, Utf8PathBuf)> = siblings
         .par_iter()
         .filter(|sibling| *sibling != workspace)
@@ -519,27 +574,23 @@ pub fn seed(
             newest.insert(path.clone(), (source.clone(), modified));
         }
     }
-    let ignored = match ignored_in(workspace, candidates.clone()) {
-        Ok(ignored) => ignored,
-        Err(why) => {
-            return candidates
-                .into_iter()
-                .map(|path| CacheChange {
-                    path: path.to_path_buf(),
-                    what: CacheWhat::NotSeeded {
-                        from: newest
-                            .get(path)
-                            .map_or_else(|| store.dir.join(path), |(from, _)| from.clone()),
-                        why: format!("Git could not say whether it is ignored here: {why}"),
-                    },
-                })
-                .collect();
-        }
-    };
-    let mut changes = Vec::new();
+    let answer = ignored_in(workspace, candidates.clone());
+    let mut changes: Vec<CacheChange> = answer
+        .failed
+        .iter()
+        .map(|(path, why)| CacheChange {
+            path: path.clone(),
+            what: CacheWhat::NotSeeded {
+                from: newest
+                    .get(path)
+                    .map_or_else(|| store.dir.join(path), |(from, _)| from.clone()),
+                why: format!("Git could not say whether it is ignored here: {why}"),
+            },
+        })
+        .collect();
     for path in candidates
         .into_iter()
-        .filter(|path| ignored.contains(*path))
+        .filter(|path| answer.ignored.contains(*path))
     {
         let target = workspace.join(path);
         if stored.contains(path) {
@@ -582,32 +633,47 @@ pub fn seed(
         if !wanted(path) {
             continue;
         }
+        // The clone is made in a directory of newgit's own beside the
+        // workspace, marked so cleanup knows newgit made it.
         let staging = workspace.parent().unwrap_or(workspace).join(format!(
             ".{}.seeding",
             workspace.file_name().unwrap_or("workspace")
         ));
-        let _ = crate::evict::delete_tree(&staging);
-        let seeded = clone_cache(from, &staging).and_then(|()| {
+        let clone = staging.join("clone");
+        let seeded = (|| -> Result<(), String> {
+            if std::fs::symlink_metadata(&staging).is_ok() {
+                if !staging.join(SEEDING_MARKER).is_file() {
+                    return Err(format!(
+                        "{staging} is in the way, and newgit did not make it"
+                    ));
+                }
+                crate::evict::delete_tree(&staging)
+                    .map_err(|error| format!("{staging} could not be cleared ({error})"))?;
+            }
+            std::fs::create_dir(&staging)
+                .and_then(|()| std::fs::write(staging.join(SEEDING_MARKER), "newgit\n"))
+                .map_err(|error| format!("{staging} could not be made ({error})"))?;
+            clone_cache(from, &clone)?;
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| format!("{parent} could not be made ({error})"))?;
             }
-            std::fs::rename(&staging, &target).map_err(|error| {
+            std::fs::rename(&clone, &target).map_err(|error| {
                 format!("the clone could not be moved into place at {target} ({error})")
             })
-        });
+        })();
+        if staging.join(SEEDING_MARKER).is_file() {
+            let _ = crate::evict::delete_tree(&staging);
+        }
         let what = match seeded {
             Ok(()) => CacheWhat::Seeded {
                 from: from.clone(),
                 how: Seeding::Cloned,
             },
-            Err(why) => {
-                let _ = crate::evict::delete_tree(&staging);
-                CacheWhat::NotSeeded {
-                    from: from.clone(),
-                    why,
-                }
-            }
+            Err(why) => CacheWhat::NotSeeded {
+                from: from.clone(),
+                why,
+            },
         };
         changes.push(CacheChange {
             path: path.to_path_buf(),

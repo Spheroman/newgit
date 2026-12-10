@@ -1479,14 +1479,14 @@ linked to the workspace (`git worktree add`), whose Git is in
 and no bound `recompute` resource rebuilds, such as `target/` or a stray
 `.env.local`. It names those, a wholly ignored directory as one entry with
 its file count, and `--discard-ignored` evicts anyway, naming them again
-(`discarded` in `--json`). Build output a tool refills on its own is
-declared `disposable` by a resource
-([#447](https://github.com/Spheroman/newgit/issues/447)):
+(`discarded` in `--json`). A build cache (a `CACHEDIR.TAG`, below) goes
+on its own. Other build output a tool refills is declared `disposable`
+by a resource ([#447](https://github.com/Spheroman/newgit/issues/447)):
 
 ```toml
 # .newgit/resources/build-output.toml
 ownership = "workspace"
-disposable = ["target", ".next/cache"]
+disposable = ["dist", ".next/cache"]
 ```
 
 A plain `--evict` then drops the ignored files under those paths with the
@@ -1519,9 +1519,15 @@ other workspaces, and in the store. The project never throws away its
 last copy: one no other workspace holds moves (a rename) into
 `.newgit/caches/`. That decision is made under a lock in
 `.newgit/local/`, after the workspace is moved aside, so two removes at
-once cannot each count on the other's copy; a stored copy is replaced
-only once the new one is in, and a crash part way is finished by the next
-command that takes the lock. `spawn` and `start` fill each missing cache
+once cannot each count on the other's copy. A copy that arrives where
+the store already has one, or one inside or around it, is dropped and
+the stored one kept: the store is emptied by seeding, so this is rare,
+and a slightly older copy is as good. A workspace an eviction or a
+remove moved aside and was cut short before deleting has its caches put
+away by the next command that finds it, as does one an interrupted or
+failed `start` left at the path. Only a directory Git ignores is a
+cache, not one whose tag file alone is ignored, and a cache is a cache
+even where a resource declares it `disposable`. `spawn` and `start` fill each missing cache
 under the instance's lock and before any `prepare` or autostart, so
 nothing sees half a cache: the store's copy is moved in, so the store
 holds only copies no workspace has; otherwise the freshest copy in the

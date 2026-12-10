@@ -14,8 +14,14 @@ fn cleanup_after_the_last_remove_leaves_nothing() {
     let repo = store.paths().project_root.clone();
     newgit_ok(&repo, &["spawn", "x"]);
     let root = temp.join("workspaces");
-    // What a seeding cut short left behind.
-    std::fs::create_dir_all(root.join(".x.seeding/debug")).expect("mkdir");
+    // What a seeding cut short left behind, marked as newgit's.
+    std::fs::create_dir_all(root.join(".x.seeding/clone/debug")).expect("mkdir");
+    std::fs::write(
+        root.join(".x.seeding")
+            .join(newgit_core::caches::SEEDING_MARKER),
+        "newgit\n",
+    )
+    .expect("write");
     std::fs::create_dir_all(store.paths().metadata_root.join("caches/target")).expect("mkdir");
     newgit_ok(&repo, &["remove", "x"]);
     newgit_ok(&repo, &["cleanup", "--purge-archived"]);
