@@ -116,6 +116,12 @@ pub struct CaptureAt<'a> {
     /// Encrypt every file to these recipients (a tracker encrypted to its
     /// audience, #338), or `None` to store plaintext.
     pub seal: Option<&'a Recipients>,
+    /// The tracker's audience is not `public`: whatever is committed is
+    /// held ([`held_sealed`]) as if encrypted, even when it is stored in
+    /// plaintext here (no remote, offline, no key), since encrypted was the
+    /// intent. Recorded from the files actually committed, so a deposit
+    /// (which owns no paths) is held as an owned capture is.
+    pub private: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -349,8 +355,7 @@ impl TrackerRepo {
             let (Some(mode), Some(oid)) = (fields.get(1), fields.get(3)) else {
                 continue;
             };
-            if path == RECIPIENTS_PATH
-                || *mode == "120000"
+            if *mode == "120000"
                 || *mode == "000000"
                 || !seen.insert(((*oid).to_owned(), current.clone()))
             {
@@ -361,10 +366,29 @@ impl TrackerRepo {
         let oids: Vec<String> = introduced.iter().map(|(_, _, oid)| oid.clone()).collect();
         let headers = self.headers(&oids)?;
         for (commit, path, oid) in &introduced {
+            let at = format!("`{path}` at {}", short(commit));
+            // A blob that cannot be read is not known to be ciphertext.
             let Some(bytes) = headers.get(oid) else {
+                out.plaintext
+                    .get_or_insert_with(|| format!("{at} (unreadable)"));
+                out.bad.insert(commit.clone());
                 continue;
             };
-            let at = format!("`{path}` at {}", short(commit));
+            // The record is plaintext by design, so it is judged as one:
+            // exactly what newgit writes for these recipients, or at least
+            // a well-formed record. Anything else at its path is a file.
+            if path == RECIPIENTS_PATH {
+                if !Recipients::is_record(bytes) {
+                    out.plaintext.get_or_insert_with(|| at.clone());
+                    out.bad.insert(commit.clone());
+                } else if let Some(recipients) = recipients
+                    && bytes.as_slice() != recipients.to_text().as_bytes()
+                {
+                    out.stale.get_or_insert(at);
+                    out.bad.insert(commit.clone());
+                }
+                continue;
+            }
             if !crate::crypt::is_age(bytes) {
                 out.plaintext.get_or_insert_with(|| at.clone());
                 out.bad.insert(commit.clone());
@@ -776,6 +800,7 @@ impl TrackerRepo {
                 branch,
                 message,
                 seal: Some(seal),
+                private: true,
             },
         )
     }
@@ -967,14 +992,15 @@ impl TrackerRepo {
         files: &[(Utf8PathBuf, Utf8PathBuf)],
         at: CaptureAt<'_>,
     ) -> Result<CaptureOutcome> {
-        if at.seal.is_some()
-            && files
-                .iter()
-                .any(|(relative, _)| relative.as_str() == RECIPIENTS_PATH)
+        // Encrypted or not: a plaintext rev may be encrypted later, and a
+        // file there would pass for the record (#538).
+        if files
+            .iter()
+            .any(|(relative, _)| relative.as_str() == RECIPIENTS_PATH)
         {
             return Err(self.encryption(format!(
                 "`{RECIPIENTS_PATH}` is where an encrypted rev records its recipients, so it \
-                 cannot be one of its files"
+                 cannot be one of a tracker's files"
             )));
         }
         // Decide every entry before writing anything, so a refused link
@@ -1170,7 +1196,7 @@ impl TrackerRepo {
         };
         // Recorded before anything names the commit: a failure here leaves
         // no pin and no branch moved, only an unreferenced commit.
-        if at.seal.is_some() {
+        if at.seal.is_some() || at.private {
             note_held_sealed(
                 &self.git_dir,
                 files.iter().map(|(relative, _)| relative.as_str()),

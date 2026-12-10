@@ -376,11 +376,11 @@ impl BranchManager {
             return Ok(None);
         }
         // Private content kept here in plaintext, for want of a remote or
-        // of the means to encrypt it, is held as if encrypted: it never
-        // leaves unencrypted (the tracker turned `public`, or its files
-        // committed with Git) without `newgit tracker allow-plaintext`.
+        // of the means to encrypt it, is held as if encrypted (the capture
+        // records what it commits: `CaptureAt::private`): it never leaves
+        // unencrypted (the tracker turned `public`, or its files committed
+        // with Git) without `newgit tracker allow-plaintext`.
         if self.remote.is_none() {
-            self.hold_plaintext(definition, branch)?;
             return Ok(None);
         }
         // Who it is for cannot be said (nobody in it has a key, or the
@@ -399,28 +399,11 @@ impl BranchManager {
                     definition.name
                 );
                 self.note_unsealed(&definition.name, &error);
-                self.hold_plaintext(definition, branch)?;
                 return Ok(None);
             }
         };
         self.announce(&definition.name, &audience);
         Ok(Some(audience.recipients))
-    }
-
-    /// Record the paths a capture of `definition` is about to keep in
-    /// plaintext as held ([`crate::tracker_repo::held_sealed`]), as an
-    /// encrypted capture's are: its audience is not `public`, so encrypted
-    /// was the intent.
-    fn hold_plaintext(
-        &self,
-        definition: &TrackerDefinition,
-        branch: Option<&BranchInstance>,
-    ) -> Result<()> {
-        let paths = self.owned_paths(definition, branch)?;
-        crate::tracker_repo::note_held_sealed(
-            &self.store.paths().tracker_store,
-            paths.iter().map(String::as_str),
-        )
     }
 
     /// The files `definition` owns in `branch`'s workspace (the project
@@ -616,11 +599,19 @@ impl BranchManager {
         ) else {
             return Vec::new();
         };
+        // A sent ref is `<base>/sent/<repo>/trackers/<tracker>/…`, and a
+        // repo's name has no `/` in it: matched exactly there, never as a
+        // substring a repo's name could hold.
         let sent_prefix = format!("{base}/sent/");
-        let sent = format!("/trackers/{tracker}/");
+        let own = format!("trackers/{tracker}/");
         refs.lines()
             .map(str::trim)
-            .filter(|name| !name.starts_with(&sent_prefix) || name.contains(&sent))
+            .filter(|name| match name.strip_prefix(&sent_prefix) {
+                None => true,
+                Some(sent) => sent
+                    .split_once('/')
+                    .is_some_and(|(_, destination)| destination.starts_with(&own)),
+            })
             .map(ToOwned::to_owned)
             .collect()
     }
@@ -1012,7 +1003,7 @@ impl BranchManager {
         let pin = format!("refs/trackers/{}/pins/{rev}", definition.name);
         // The invariant every push of tracker content holds (see
         // [`Self::refuse_plaintext_push`]).
-        self.refuse_plaintext_push(definition, &[pin.as_str(), rev])?;
+        self.refuse_plaintext_push(definition, &[pin.as_str(), rev], None)?;
         let pushing = super::tracker_push_location(&location, definition);
         GitSource::push_refs(&pushing, &url, &[format!("{pin}:{pin}")], Some(&auth))?;
         // A fork's repo is made by its first write, which the pin just was,
@@ -1089,28 +1080,34 @@ impl BranchManager {
     }
 
     /// The one invariant every push of a tracker's content holds, checked
-    /// right before it, whatever path got there: no commit the push would
-    /// send (everything behind `tips` the remote is not known to have) of a
-    /// tracker whose audience is not `public` introduces a file that is not
-    /// age ciphertext. Not tied to how a ref came to point where it does, so
-    /// a branch moved by a capture made offline, a checkout, an undo, or a
-    /// merge is judged the same way. Refused whole.
+    /// right before it, whatever path got there: every file a commit the
+    /// push would send introduces (everything behind `tips` the remote is
+    /// not known to have) of a tracker whose audience is not `public` is an
+    /// age file whose header names exactly its audience's keys, and its
+    /// record is exactly the record of those keys. Read from the headers
+    /// themselves, never from how a ref came to point where it does, so a
+    /// branch moved by a capture made offline, a checkout, an undo, or a
+    /// merge is judged the same way; and a file that only begins like an age
+    /// file, or one at the record's path, is caught. Refused whole.
     pub(super) fn refuse_plaintext_push(
         &self,
         definition: &TrackerDefinition,
         tips: &[&str],
+        branch: Option<&BranchInstance>,
     ) -> Result<()> {
         if !definition.encrypted_to_audience() {
             return Ok(());
         }
+        let audience = self.audience_of(definition, branch, Fresh::Required)?;
         let known = self.remote_has(&definition.name);
         let lane = self.lane(&definition.name);
         for tip in tips {
-            if let Some(found) = lane.unsent(tip, &known, None)?.plaintext {
+            let unsent = lane.unsent(tip, &known, Some(&audience.recipients))?;
+            if let Some(found) = unsent.plaintext.or(unsent.stale) {
                 return Err(NewgitError::PlaintextRefused(format!(
-                    "tracker `{}`: this push would send {found} unencrypted, and its audience \
-                     (`{}`) is not `public`, so nothing was pushed. A checkpoint that can \
-                     encrypt it to its audience sends it encrypted instead",
+                    "tracker `{}`: this push would send {found}, which is not encrypted to \
+                     its audience (`{}`, not `public`), so nothing was pushed. A checkpoint \
+                     that can encrypt it to its audience sends it encrypted instead",
                     definition.name, definition.audience
                 )));
             }

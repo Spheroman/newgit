@@ -672,20 +672,23 @@ putting it in a workspace decrypts, and the workspace always holds plaintext
   read its audience), `checkpoint` and `undo` still work. It is captured
   unencrypted on this machine, the checkpoint's sync leaves it out with a
   warning saying why, and the first checkpoint that can encrypt it does so
-  before sending it. Its paths are held as if it had been encrypted (as
-  are those of a non-`public` tracker captured with no remote), so turning
-  the tracker `public` or committing the files with Git waits for `newgit
-  tracker allow-plaintext`: private content is never made public without
-  it. Someone spawning that checkpoint is
-  told the author's checkpoint did not sync the tracker. A per-user
+  before sending it. What it committed is held as if it had been encrypted
+  (as is anything a non-`public` tracker commits with no remote, a
+  resource's deposit included), so turning the tracker `public` or
+  committing the files with Git waits for `newgit tracker allow-plaintext`:
+  private content is never made public without it. Someone spawning that
+  checkpoint is told the author's checkpoint did not sync the tracker. A per-user
   tracker's `tracker merge` works offline too; a shared tracker's `tracker
   merge` and `tracker pull` need the remote. A remote that says you are
   someone other than your saved login is not waited out: the capture stays
   here, and the sync is refused.
 - Every push of a non-`public` tracker's content is checked right before
-  it goes, whatever led to it: if any commit it would send (everything the
-  remote is not known to have) carries a file that is not ciphertext, the
-  whole push is refused and nothing is sent.
+  it goes, whatever led to it: unless every file the commits it would send
+  introduce (everything the remote is not known to have) is an age file
+  whose header names exactly the audience's keys, and every recipients
+  record is exactly theirs, the whole push is refused and nothing is sent.
+- No tracker may hold a file at `.newgit/recipients`, where an encrypted
+  rev records its recipients, encrypted or not.
 
 ---
 

@@ -4972,18 +4972,28 @@ impl BranchManager {
                 None => return Err(unasked()),
             };
             let pattern = format!("refs/trackers/{}/*", definition.name);
+            let url = credential.remote.as_deref().unwrap_or_default();
+            let auth = basic_auth_header(credential);
+            // What the remote's `main` is, asked on its own: after the
+            // fetch, `main` here may be this machine's own, never sent, when
+            // the remote has none. Only a commit the remote named is noted
+            // as one it has.
+            let main = format!("refs/trackers/{}/main", definition.name);
+            let theirs = GitSource::remote_refs(url, &[main.as_str()], Some(&auth))
+                .map_err(|error| error.to_string())?
+                .remove(&main);
             GitSource::fetch_refs(
                 &[&lanes],
-                credential.remote.as_deref().unwrap_or_default(),
+                url,
                 &[format!("+{pattern}:{pattern}")],
-                Some(&basic_auth_header(credential)),
+                Some(&auth),
             )
             .map_err(|error| error.to_string())?;
+            if let Some(theirs) = theirs.filter(|theirs| lane.has_rev(theirs)) {
+                self.note_remote_has(&definition.name, &theirs);
+            }
             return match lane.main() {
-                Some(rev) => {
-                    self.note_remote_has(&definition.name, &rev);
-                    Ok(Some(rev))
-                }
+                Some(rev) => Ok(Some(rev)),
                 None => Err(no_own_content(&definition.name)),
             };
         }
@@ -7530,6 +7540,7 @@ impl BranchManager {
                             definition.name, branch.name
                         ),
                         seal: seal.as_ref(),
+                        private: definition.encrypted_to_audience(),
                     },
                 );
                 reversed.restore()?;
@@ -8463,6 +8474,7 @@ impl BranchManager {
                 branch: Branch::Instance(&branch.slug),
                 message: &format!("{} in `{}`", definition.name, branch.name),
                 seal: seal.as_ref(),
+                private: definition.encrypted_to_audience(),
             },
         );
         reversed.restore()?;
@@ -8532,6 +8544,7 @@ impl BranchManager {
                 branch: Branch::Main,
                 message: &format!("{} seeded from the project", definition.name),
                 seal: seal.as_ref(),
+                private: definition.encrypted_to_audience(),
             },
         )?;
         let changed = capture.committed;
@@ -8601,6 +8614,7 @@ impl BranchManager {
                     definition.name, branch.name
                 ),
                 seal: seal.as_ref(),
+                private: definition.encrypted_to_audience(),
             },
         );
         reversed.restore()?;
@@ -13232,6 +13246,7 @@ impl BranchManager {
                             branch: Branch::Instance(&branch.slug),
                             message: &format!("{} in `{}` at {id}", definition.name, branch.name),
                             seal: seal.as_ref(),
+                            private: definition.encrypted_to_audience(),
                         },
                     );
                     reversed.restore()?;
@@ -14478,6 +14493,7 @@ impl BranchManager {
         &self,
         remote: &dyn Remote,
         project: &str,
+        branch: &BranchInstance,
         sends: Vec<Outgoing>,
     ) -> Result<Vec<(String, String)>> {
         // The invariant, whatever path got here: nothing a push would send
@@ -14492,7 +14508,7 @@ impl BranchManager {
                 .filter_map(|refspec| refspec.trim_start_matches('+').split_once(':'))
                 .map(|(source, _)| source)
                 .collect();
-            self.refuse_plaintext_push(definition, &tips)?;
+            self.refuse_plaintext_push(definition, &tips, Some(branch))?;
         }
         let repos: Vec<String> = sends.iter().map(|send| send.repo.clone()).collect();
         let credentials = credentials_for(remote, project, &repos, Scope::Write)?;
@@ -15601,7 +15617,7 @@ impl BranchManager {
             changed,
         )?;
         sends.extend(outside);
-        let left_out = self.push_outgoing(remote.as_ref(), &binding.project, sends)?;
+        let left_out = self.push_outgoing(remote.as_ref(), &binding.project, branch, sends)?;
 
         record.not_synced = left_out
             .iter()
@@ -15729,7 +15745,8 @@ impl BranchManager {
                             .trackers
                             .get(tracker)
                             .and_then(|binding| binding.content_rev.clone());
-                        let seal = self.seal_for(self.definition(tracker)?, Some(branch))?;
+                        let into = self.definition(tracker)?;
+                        let seal = self.seal_for(into, Some(branch))?;
                         let deposit = lane.deposit(
                             staging_path,
                             CaptureAt {
@@ -15740,6 +15757,7 @@ impl BranchManager {
                                     definition.name, branch.name
                                 ),
                                 seal: seal.as_ref(),
+                                private: into.encrypted_to_audience(),
                             },
                         )?;
                         // A path the command echoed under {{snapshot.path}}

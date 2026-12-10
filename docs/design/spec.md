@@ -444,11 +444,14 @@ when a tracker cannot be encrypted (nobody in its audience has a key, or the
 remote is out of reach and this machine never read its audience), it is
 captured unencrypted on this machine, as with no remote, the checkpoint's
 sync leaves it out with a warning saying why, and the first checkpoint that
-can encrypt it does so before sending it. Its paths are held as if
-encrypted, as are those of a non-`public` tracker captured with no remote:
-private content is never made public without `allow-plaintext`. Whatever path leads to a push
-of a non-`public` tracker's content, one gate right before it lists every
-commit it would send and refuses the whole push if any carries plaintext. A
+can encrypt it does so before sending it. What it committed is held as if
+encrypted, as is anything a non-`public` tracker commits with no remote
+(deposits included): private content is never made public without
+`allow-plaintext`. Whatever path leads to a push of a non-`public`
+tracker's content, one gate right before it lists every commit it would
+send, reads each file's age header, and refuses the whole push unless each
+names exactly the audience's keys (and the recipients record is exactly
+theirs). A
 `public` tracker's history reaching the remote for the first time is said
 once. Identities
 for sandboxes and cloud agents are #430. The reference's *Encrypted

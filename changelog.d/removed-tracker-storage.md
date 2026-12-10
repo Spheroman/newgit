@@ -30,17 +30,22 @@
   remote cannot be reached and this machine never read who its audience
   is), it is captured unencrypted on this machine, as with no remote, and
   the checkpoint's sync leaves it out with a warning saying why. The first
-  checkpoint that can encrypt it does, then sends it. Its paths are held
-  as if it had been encrypted, and so are those of a non-`public` tracker
-  captured in a project with no remote: turning the tracker `public`, or
-  committing the files with Git, waits for `newgit tracker
-  allow-plaintext`, so private content is never made public without it. Spawning
-  such a checkpoint elsewhere says the author's checkpoint did not sync
-  that tracker. Whatever leads to a push of a non-`public` tracker's
-  content, one check right before it lists every commit the push would
-  send, and refuses the whole push if any of them carries plaintext. A
-  per-user tracker's
-  `tracker merge` works offline too. The one exception is a remote that
+  checkpoint that can encrypt it does, then sends it. What it committed
+  is held as if it had been encrypted, and so is anything a non-`public`
+  tracker commits in a project with no remote, a resource's deposit
+  included: turning the tracker `public`, or committing the files with
+  Git, waits for `newgit tracker allow-plaintext`, so private content is
+  never made public without it. Spawning such a checkpoint elsewhere says
+  the author's checkpoint did not sync that tracker.
+
+  Whatever leads to a push of a non-`public` tracker's content, one check
+  right before it lists every commit the push would send and refuses the
+  whole push unless every file they introduce is an age file whose header
+  names exactly the audience's keys, and every recipients record is
+  exactly the record of those keys. No tracker may hold a file at
+  `.newgit/recipients`, encrypted or not.
+
+  A per-user tracker's `tracker merge` works offline too. The one exception is a remote that
   names someone other than your saved login: the capture still stays on
   this machine, but the sync is refused (the checkpoint exits 1), as
   before, rather than waited out.

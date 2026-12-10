@@ -215,6 +215,28 @@ impl Recipients {
         Some(Self(set))
     }
 
+    /// Whether `bytes` is a record as [`Self::to_text`] writes it, byte for
+    /// byte: its fixed header, then one `user:<login> <key>` line per
+    /// recipient, each key one age encrypts to. Nothing else passes, so no
+    /// file's content can pass for one.
+    pub fn is_record(bytes: &[u8]) -> bool {
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return false;
+        };
+        let Some(parsed) = Self::parse(text) else {
+            return false;
+        };
+        parsed.to_text() == text
+            && parsed.iter().all(|recipient| {
+                recipient.who.strip_prefix("user:").is_some_and(|login| {
+                    !login.is_empty()
+                        && login
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                }) && usable_key(&recipient.key).as_deref() == Some(recipient.key.as_str())
+            })
+    }
+
     /// What an age file encrypted to exactly these names in its header.
     fn stanzas(&self) -> BTreeSet<(String, String)> {
         self.0.iter().filter_map(Recipient::stanza).collect()
