@@ -1,5 +1,4 @@
 audience = "user"
-storage = "remote"
 paths = [
     "AGENTS.md",
     "CLAUDE.md",

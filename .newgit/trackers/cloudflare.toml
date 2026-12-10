@@ -1,5 +1,4 @@
 audience = "project-devs"
-storage = "local"
 mount = "remote"
 paths = ["."]
 git = true

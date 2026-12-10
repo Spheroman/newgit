@@ -1,5 +1,4 @@
 audience = "project-devs"
-storage = "local"
 paths = ["."]
 git = true
 export = { url = "github.com/Spheroman/newgit", name = "github", branches = true }

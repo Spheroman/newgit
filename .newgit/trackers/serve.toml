@@ -1,5 +1,4 @@
 audience = "project-devs"
-storage = "local"
 mount = "crates/newgit-serve"
 paths = ["."]
 git = true
