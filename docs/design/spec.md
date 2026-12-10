@@ -444,8 +444,12 @@ when a tracker cannot be encrypted (nobody in its audience has a key, or the
 remote is out of reach and this machine never read its audience), it is
 captured unencrypted on this machine, as with no remote, the checkpoint's
 sync leaves it out with a warning saying why, and the first checkpoint that
-can encrypt it does so before sending it. A `public` tracker's history
-reaching the remote for the first time is said once. Identities
+can encrypt it does so before sending it; its paths are held as if
+encrypted (`allow-plaintext` releases them). Whatever path leads to a push
+of a non-`public` tracker's content, one gate right before it lists every
+commit it would send and refuses the whole push if any carries plaintext. A
+`public` tracker's history reaching the remote for the first time is said
+once. Identities
 for sandboxes and cloud agents are #430. The reference's *Encrypted
 trackers* has the details.
 

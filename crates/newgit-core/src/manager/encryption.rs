@@ -371,18 +371,7 @@ impl BranchManager {
             return Ok(None);
         }
         if !definition.encrypted_to_audience() {
-            let root = branch.map_or_else(
-                || self.store.paths().project_root.clone(),
-                |branch| branch.workspace_path.clone(),
-            );
-            let paths: Vec<String> = if definition.paths.is_empty() {
-                Vec::new()
-            } else {
-                crate::tracker::collect_owned_files(&root, definition)?
-                    .into_iter()
-                    .map(|(relative, _)| relative.into_string())
-                    .collect()
-            };
+            let paths = self.owned_paths(definition, branch)?;
             self.refuse_releasing(definition, &paths)?;
             return Ok(None);
         }
@@ -405,11 +394,40 @@ impl BranchManager {
                     definition.name
                 );
                 self.note_unsealed(&definition.name, &error);
+                // Held as if encrypted, since that was the intent: the same
+                // paths may not later leave unencrypted (the tracker turned
+                // `public`, or the files committed with Git) without
+                // `newgit tracker allow-plaintext`.
+                let paths = self.owned_paths(definition, branch)?;
+                crate::tracker_repo::note_held_sealed(
+                    &self.store.paths().tracker_store,
+                    paths.iter().map(String::as_str),
+                )?;
                 return Ok(None);
             }
         };
         self.announce(&definition.name, &audience);
         Ok(Some(audience.recipients))
+    }
+
+    /// The files `definition` owns in `branch`'s workspace (the project
+    /// root without one), as a capture would collect them.
+    fn owned_paths(
+        &self,
+        definition: &TrackerDefinition,
+        branch: Option<&BranchInstance>,
+    ) -> Result<Vec<String>> {
+        if definition.paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let root = branch.map_or_else(
+            || self.store.paths().project_root.clone(),
+            |branch| branch.workspace_path.clone(),
+        );
+        Ok(crate::tracker::collect_owned_files(&root, definition)?
+            .into_iter()
+            .map(|(relative, _)| relative.into_string())
+            .collect())
     }
 
     /// Refuse to put `paths` of `definition` anywhere unencrypted when this
@@ -979,6 +997,9 @@ impl BranchManager {
             && self.remote_has_own(&definition.name).is_empty();
         let location = format!("--git-dir={}", self.store.paths().tracker_store);
         let pin = format!("refs/trackers/{}/pins/{rev}", definition.name);
+        // The invariant every push of tracker content holds (see
+        // [`Self::refuse_plaintext_push`]).
+        self.refuse_plaintext_push(definition, &[pin.as_str(), rev])?;
         let pushing = super::tracker_push_location(&location, definition);
         GitSource::push_refs(&pushing, &url, &[format!("{pin}:{pin}")], Some(&auth))?;
         // A fork's repo is made by its first write, which the pin just was,
@@ -1052,6 +1073,36 @@ impl BranchManager {
             walk = parent;
         }
         Ok(false)
+    }
+
+    /// The one invariant every push of a tracker's content holds, checked
+    /// right before it, whatever path got there: no commit the push would
+    /// send (everything behind `tips` the remote is not known to have) of a
+    /// tracker whose audience is not `public` introduces a file that is not
+    /// age ciphertext. Not tied to how a ref came to point where it does, so
+    /// a branch moved by a capture made offline, a checkout, an undo, or a
+    /// merge is judged the same way. Refused whole.
+    pub(super) fn refuse_plaintext_push(
+        &self,
+        definition: &TrackerDefinition,
+        tips: &[&str],
+    ) -> Result<()> {
+        if !definition.encrypted_to_audience() {
+            return Ok(());
+        }
+        let known = self.remote_has(&definition.name);
+        let lane = self.lane(&definition.name);
+        for tip in tips {
+            if let Some(found) = lane.unsent(tip, &known, None)?.plaintext {
+                return Err(NewgitError::PlaintextRefused(format!(
+                    "tracker `{}`: this push would send {found} unencrypted, and its audience \
+                     (`{}`) is not `public`, so nothing was pushed. A checkpoint that can \
+                     encrypt it to its audience sends it encrypted instead",
+                    definition.name, definition.audience
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Refuse to send a rev of an encrypted tracker that would carry a file

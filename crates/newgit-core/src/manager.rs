@@ -4706,6 +4706,21 @@ impl BranchManager {
                 message: format!("checkpoint {from_slug}/{checkpoint_id} is not one this newgit can read: {error}"),
             })?;
         let mut warnings = Vec::new();
+        // Kept out of the copy by its author's sync: said, not silently
+        // left as whatever this machine has.
+        for tracker in std::mem::take(&mut record.not_synced) {
+            if self
+                .trackers
+                .iter()
+                .any(|definition| definition.name == tracker)
+            {
+                warnings.push(format!(
+                    "tracker `{tracker}`: the author's checkpoint did not sync it (it could not \
+                     be encrypted to its audience then, or sending it was refused), so it is \
+                     not here"
+                ));
+            }
+        }
 
         // Source: the checkpoint's list, composed here from the trackers in Git
         // this person may read — the author's exact commits when they read
@@ -13303,6 +13318,7 @@ impl BranchManager {
             resource_states,
             code: Default::default(),
             dropped: branch.dropped.clone(),
+            not_synced: Default::default(),
         };
         let record_path = checkpoint_log.save(&record)?;
         branch.updated_at = Utc::now();
@@ -14464,6 +14480,20 @@ impl BranchManager {
         project: &str,
         sends: Vec<Outgoing>,
     ) -> Result<Vec<(String, String)>> {
+        // The invariant, whatever path got here: nothing a push would send
+        // of a tracker whose audience is not `public` is plaintext. Checked
+        // for every send before any credential is asked for or anything
+        // goes, so a refusal sends nothing of any tracker.
+        for send in sends.iter().filter(|send| !send.fork) {
+            let definition = self.definition(&send.tracker)?;
+            let tips: Vec<&str> = send
+                .refspecs
+                .iter()
+                .filter_map(|refspec| refspec.trim_start_matches('+').split_once(':'))
+                .map(|(source, _)| source)
+                .collect();
+            self.refuse_plaintext_push(definition, &tips)?;
+        }
         let repos: Vec<String> = sends.iter().map(|send| send.repo.clone()).collect();
         let credentials = credentials_for(remote, project, &repos, Scope::Write)?;
         let mut left_out = Vec::new();
@@ -15372,8 +15402,10 @@ impl BranchManager {
                 return false;
             };
             // Full ref names, so one `for-each-ref` reads both sides of
-            // every refspec.
-            if !source.starts_with("refs/") {
+            // every refspec; or a full commit id, compared as it is.
+            let commit = matches!(source.len(), 40 | 64)
+                && source.bytes().all(|byte| byte.is_ascii_hexdigit());
+            if !source.starts_with("refs/") && !commit {
                 return false;
             }
             pairs.push((source.to_owned(), self.sent_ref(repo, destination)));
@@ -15398,9 +15430,14 @@ impl BranchManager {
             .map(|(oid, name)| (name, oid))
             .collect();
         pairs.iter().all(|(source, sent)| {
+            let now = if source.starts_with("refs/") {
+                refs.get(source.as_str()).copied()
+            } else {
+                Some(source.as_str())
+            };
             matches!(
-                (refs.get(source.as_str()), refs.get(sent.as_str())),
-                (Some(now), Some(sent)) if now == sent
+                (now, refs.get(sent.as_str())),
+                (Some(now), Some(sent)) if now == *sent
             )
         })
     }
@@ -15515,9 +15552,9 @@ impl BranchManager {
                 // Encrypted, but perhaps to keys the owner no longer has,
                 // when encrypting it again failed for another reason.
                 self.refuse_stale(definition, &main, Some(branch))?;
-                true
+                Some(self.lane(&state.name).full(&main)?)
             } else {
-                false
+                None
             };
             self.refuse_stale(definition, rev, Some(branch))?;
             if login.is_none() {
@@ -15531,10 +15568,13 @@ impl BranchManager {
             let prefix = format!("refs/trackers/{}", state.name);
             let pin = format!("{prefix}/pins/{rev}");
             let instance = format!("{prefix}/instances/{}", branch.slug);
-            let mut refspecs = vec![format!("{pin}:{pin}"), format!("+{instance}:{instance}")];
-            if user_main {
-                let main = format!("{prefix}/main");
-                refspecs.push(format!("+{main}:{main}"));
+            // What was checked, by the refs that name it: never the
+            // instance branch or `main` as they stand, which may have moved
+            // past it (a tracker this checkpoint did not capture, whose
+            // branch is at a commit made offline).
+            let mut refspecs = vec![format!("{pin}:{pin}"), format!("+{pin}:{instance}")];
+            if let Some(main) = user_main {
+                refspecs.push(format!("+{main}:{prefix}/main"));
             }
             // Sent already, every ref as it is now: no credential and no push.
             if self.pushed_already(&repo, &refspecs) {
@@ -15563,12 +15603,14 @@ impl BranchManager {
         sends.extend(outside);
         let left_out = self.push_outgoing(remote.as_ref(), &binding.project, sends)?;
 
-        record.tracker_states.retain(|state| {
-            !left_out
-                .iter()
-                .chain(&unsealed)
-                .any(|(name, _)| *name == state.name)
-        });
+        record.not_synced = left_out
+            .iter()
+            .chain(&unsealed)
+            .map(|(name, _)| name.clone())
+            .collect();
+        record
+            .tracker_states
+            .retain(|state| !record.not_synced.contains(&state.name));
         let value = serde_json::to_value(&record).map_err(|error| NewgitError::Remote {
             status: 0,
             message: format!("could not encode checkpoint {}: {error}", record.id),

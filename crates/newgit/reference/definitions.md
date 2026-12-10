@@ -672,10 +672,18 @@ putting it in a workspace decrypts, and the workspace always holds plaintext
   read its audience), `checkpoint` and `undo` still work. It is captured
   unencrypted on this machine, the checkpoint's sync leaves it out with a
   warning saying why, and the first checkpoint that can encrypt it does so
-  before sending it. A per-user tracker's `tracker merge` works offline
-  too; a shared tracker's `tracker merge` and `tracker pull` need the
-  remote. A remote that says you are someone other than your saved login
-  is not waited out: the capture stays here, and the sync is refused.
+  before sending it. Its paths are held as if it had been encrypted, so
+  turning the tracker `public` or committing the files with Git waits for
+  `newgit tracker allow-plaintext`. Someone spawning that checkpoint is
+  told the author's checkpoint did not sync the tracker. A per-user
+  tracker's `tracker merge` works offline too; a shared tracker's `tracker
+  merge` and `tracker pull` need the remote. A remote that says you are
+  someone other than your saved login is not waited out: the capture stays
+  here, and the sync is refused.
+- Every push of a non-`public` tracker's content is checked right before
+  it goes, whatever led to it: if any commit it would send (everything the
+  remote is not known to have) carries a file that is not ciphertext, the
+  whole push is refused and nothing is sent.
 
 ---
 
