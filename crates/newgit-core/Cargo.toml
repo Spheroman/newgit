@@ -16,7 +16,7 @@ workspace = true
 # Encrypting trackers outside Git to their audience (#338): age, to the
 # members' GitHub SSH keys; base64 for key fingerprints and age's key tags;
 # rpassword to ask for an SSH key's passphrase.
-age = { version = "0.12", features = ["ssh"] }
+age = { version = "0.13", features = ["ssh"] }
 base64 = "0.23"
 # Reading hook commands as shell (#87): a real POSIX/bash parser, not a
 # tokenizer of our own.
