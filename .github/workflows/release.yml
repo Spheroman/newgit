@@ -41,7 +41,8 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Install musl-gcc
-        # ring compiles C, and the cc crate finds musl-gcc for musl targets.
+        # aws-lc-sys (rustls's crypto) compiles C, and the cc crate finds
+        # musl-gcc for musl targets.
         if: endsWith(matrix.target, '-musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 

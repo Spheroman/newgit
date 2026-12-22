@@ -351,7 +351,7 @@ impl PublishedKeys {
             }
         } else if self.base.starts_with("https://") {
             let url = format!("{}/{login}.keys", self.base);
-            let mut response = match ureq::get(&url).call() {
+            let mut response = match crate::http::agent().get(&url).call() {
                 Ok(response) => response,
                 Err(ureq::Error::StatusCode(404)) => return Ok(Vec::new()),
                 Err(error) => {

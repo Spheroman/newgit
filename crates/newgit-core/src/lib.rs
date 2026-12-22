@@ -16,6 +16,7 @@ pub mod export_target;
 pub mod exports;
 pub mod fresh_base;
 pub mod git;
+pub mod http;
 pub mod installs;
 pub mod local_refs;
 pub mod lock;

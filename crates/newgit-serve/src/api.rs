@@ -310,7 +310,8 @@ fn device_start(app: &App) -> ApiResult<ApiResponse> {
     let Some(client_id) = &app.config.github_client_id else {
         return fail(503, "this remote has no GitHub app configured");
     };
-    let answer: Value = ureq::post("https://github.com/login/device/code")
+    let answer: Value = newgit_core::http::agent()
+        .post("https://github.com/login/device/code")
         .header("accept", "application/json")
         .send_json(json!({ "client_id": client_id, "scope": "" }))
         .map_err(|error| HttpError::new(502, format!("GitHub device flow: {error}")))?
@@ -332,7 +333,8 @@ fn device_poll(app: &App, request: &ApiRequest) -> ApiResult<ApiResponse> {
         return fail(400, "device_code is required");
     };
     let github = |error: ureq::Error| HttpError::new(502, format!("GitHub: {error}"));
-    let answer: Value = ureq::post("https://github.com/login/oauth/access_token")
+    let answer: Value = newgit_core::http::agent()
+        .post("https://github.com/login/oauth/access_token")
         .header("accept", "application/json")
         .send_json(json!({
             "client_id": client_id, "device_code": device_code,
@@ -367,7 +369,8 @@ fn device_poll(app: &App, request: &ApiRequest) -> ApiResult<ApiResponse> {
         });
     };
     // The GitHub token is used once, to learn the login, and dropped.
-    let user: Value = ureq::get("https://api.github.com/user")
+    let user: Value = newgit_core::http::agent()
+        .get("https://api.github.com/user")
         .header("authorization", &format!("Bearer {access}"))
         .header("user-agent", "newgit")
         .header("accept", "application/json")
