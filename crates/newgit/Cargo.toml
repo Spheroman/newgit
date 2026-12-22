@@ -34,4 +34,4 @@ serde_json = "1.0.151"
 rusqlite = { version = "0.43", features = ["bundled"] }
 # The encrypted-tracker tests decrypt with an attacker's key, to show they
 # cannot (#338).
-age = "0.12"
+age = "0.13"
