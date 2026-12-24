@@ -744,8 +744,18 @@ impl MetadataStore {
         let mut branches: Vec<BranchInstance> = Vec::new();
 
         for entry in read_dir_sorted(&self.paths.branches)? {
-            if entry.extension() == Some("toml") {
-                branches.push(read_toml_at(&entry)?);
+            if entry.extension() != Some("toml") {
+                continue;
+            }
+            match read_toml_at(&entry) {
+                Ok(branch) => branches.push(branch),
+                // Removed since the listing: `remove` archives a record by
+                // renaming it away, without the lock of every other
+                // instance. That instance is gone, so this list goes on
+                // without it rather than fail a command on another one.
+                Err(NewgitError::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
             }
         }
 
