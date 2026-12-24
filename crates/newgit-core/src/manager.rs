@@ -5495,6 +5495,7 @@ impl BranchManager {
         RealDirMaterializer {
             source_template: cfg!(target_os = "macos")
                 .then(|| workspace_root.join(SOURCE_TEMPLATE_DIR)),
+            root_is_newgits: self.config.workspace_root_is_default(),
         }
     }
 

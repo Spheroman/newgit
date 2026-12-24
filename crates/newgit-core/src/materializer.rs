@@ -66,6 +66,11 @@ pub struct RealDirMaterializer {
     /// The checkout to clone workspaces from (see
     /// [`GitSource::clone_via_template`]). `None` clones from the store.
     pub source_template: Option<Utf8PathBuf>,
+    /// Whether the workspace root is newgit's own (the default root), so
+    /// that keeping it out of backups keeps nothing else out. A configured
+    /// `[workspace] root` might be shared with the user's own work: under
+    /// one, only what newgit creates is marked (see [`crate::backup`]).
+    pub root_is_newgits: bool,
 }
 
 impl RealDirMaterializer {
@@ -90,17 +95,25 @@ impl RealDirMaterializer {
         }
         if let Some(parent) = branch.workspace_path.parent() {
             create_dir_all(parent)?;
+            // The default root: marking it covers every workspace and the
+            // source templates under it, and backfills a root that predates
+            // the mark.
+            if self.root_is_newgits {
+                crate::backup::exclude_from_backup(parent);
+            }
         }
         let Some(template) = &self.source_template else {
             source.clone_to(&branch.source_ref, &branch.workspace_path, sparse)?;
+            crate::backup::exclude_from_backup(&branch.workspace_path);
             write_workspace_marker(source.root(), branch)?;
             return Ok(None);
         };
         // The template is only a faster way to the same clone: whatever
         // keeps it from working, `clone_to` still does.
+        let template = template_for(template, sparse);
         let fallback = source
             .clone_via_template(
-                &template_for(template, sparse),
+                &template,
                 &branch.source_ref,
                 &branch.source_rev,
                 &branch.workspace_path,
@@ -112,6 +125,10 @@ impl RealDirMaterializer {
         if fallback.is_some() {
             source.clone_to(&branch.source_ref, &branch.workspace_path, sparse)?;
         }
+        // Each one, so a configured root holds nothing unmarked that newgit
+        // made. Under the default root these are already covered.
+        crate::backup::exclude_from_backup(&template);
+        crate::backup::exclude_from_backup(&branch.workspace_path);
         write_workspace_marker(source.root(), branch)?;
         Ok(fallback)
     }

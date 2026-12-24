@@ -1956,6 +1956,7 @@ dependencies = [
  "rayon",
  "reflink-copy",
  "rpassword",
+ "rustix",
  "serde",
  "serde_json",
  "sha1",

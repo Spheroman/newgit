@@ -644,6 +644,9 @@ fn probe_copy_method(root: &Utf8Path) -> CopyMethod {
     let Ok(()) = create_dir_all(root) else {
         return CopyMethod::Full;
     };
+    // Every fill and admission probes first, so this is where the store
+    // comes to exist, and where an older one is first touched.
+    crate::backup::exclude_from_backup(root);
     let probe = root.join(format!(".probe-{}", std::process::id()));
     let clone = root.join(format!(".probe-{}-clone", std::process::id()));
     let _ = std::fs::remove_file(&probe);
@@ -937,6 +940,23 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
         (dir, path)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_store_is_kept_out_of_time_machine() {
+        let (_guard, root) = temp();
+        let store = InstallStore::at(root.join("installs"));
+
+        let _ = store.copy_method();
+
+        let mut buffer = [0_u8; 256];
+        let marked = rustix::fs::getxattr(
+            store.root().as_str(),
+            "com.apple.metadata:com_apple_backup_excludeItem",
+            &mut buffer[..],
+        );
+        assert!(marked.is_ok(), "the install store is not excluded");
     }
 
     #[test]

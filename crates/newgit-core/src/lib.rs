@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod branch;
 pub mod caches;
 pub mod checkpoint;

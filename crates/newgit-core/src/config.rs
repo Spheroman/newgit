@@ -125,6 +125,16 @@ impl ProjectConfig {
         }
         default_workspace_root(&self.project.name, project_root)
     }
+
+    /// Whether workspaces live under the default root, a directory newgit
+    /// owns outright, rather than a configured `[workspace] root` that
+    /// might be shared.
+    pub fn workspace_root_is_default(&self) -> bool {
+        self.workspace
+            .as_ref()
+            .and_then(|ws| ws.root.as_ref())
+            .is_none()
+    }
 }
 
 pub fn default_workspace_root(project_name: &str, project_root: &Utf8Path) -> Utf8PathBuf {

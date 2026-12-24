@@ -72,6 +72,18 @@ source branch
 That record lives in `.newgit/branches/<instance>.toml` and is the central
 object. The workspace is disposable; the record is not.
 
+On macOS, Time Machine leaves workspaces out of backups for the same
+reason: newgit marks the default workspace root, or each workspace (and
+source template) under a configured one, and the install store
+(`.newgit/installs/`), excluded (`tmutil isexcluded` shows it), as cargo
+does for `target/`. A configured root itself is never marked: it might
+hold the user's own work. The store under the project root, which holds every
+checkpoint, is backed up. What a workspace holds that hasn't been captured
+or checkpointed is not, the same exposure as a `git worktree` with
+uncommitted work. A Mac restored from a backup has the records and no
+workspaces: `status` shows each instance as `ws-missing`, and
+`newgit start <instance>` rebuilds it from its last checkpoint.
+
 ### Two primitives
 
 Everything an instance carries is one of two things.

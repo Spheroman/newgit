@@ -1116,6 +1116,9 @@ impl BranchManager {
         // marker goes (the clone has its own), then the clone's entries move
         // in.
         crate::materializer::create_dir_all(&workspace)?;
+        // The clone's entries move in, not the staging directory, so its
+        // mark stays behind: a workspace this just created needs its own.
+        crate::backup::exclude_from_backup(&workspace);
         // Judged again: something may have been written there while the
         // clone was made, and a rename would replace it.
         let empty = std::fs::read_dir(&workspace).is_ok_and(|mut entries| entries.next().is_none());
