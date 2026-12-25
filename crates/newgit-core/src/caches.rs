@@ -20,6 +20,10 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::tracker::{ROOT_TRACKER, TrackerDefinition};
 
+mod cargo;
+
+pub use cargo::RECENT;
+
 /// The file that marks a cache directory.
 pub const TAG: &str = "CACHEDIR.TAG";
 
@@ -365,8 +369,10 @@ fn last_modified(dir: &Utf8Path) -> SystemTime {
 /// copy-on-write, or fail saying why: never a full copy, which is the disk
 /// this saves. One `clonefile(2)` on macOS (`cp -c` would fall back to
 /// copying); elsewhere `cp --reflink=always` on the tag alone first, so a
-/// filesystem that cannot clone is found without walking the tree.
-pub fn clone_cache(source: &Utf8Path, destination: &Utf8Path) -> Result<(), String> {
+/// filesystem that cannot clone is found without walking the tree. A Cargo
+/// target leaves out the build units its last week of builds did not use
+/// ([`cargo`]); how many is what this returns.
+pub fn clone_cache(source: &Utf8Path, destination: &Utf8Path) -> Result<usize, String> {
     let into = destination.parent().unwrap_or(Utf8Path::new("."));
     match crate::source::same_device(source, into) {
         Ok(true) => {}
@@ -378,19 +384,27 @@ pub fn clone_cache(source: &Utf8Path, destination: &Utf8Path) -> Result<(), Stri
         }
         Err(error) => return Err(error.to_string()),
     }
-    if cfg!(target_os = "macos") {
-        return crate::source::clone_dir(source, destination).map_err(|error| {
-            format!("the copy-on-write clone failed ({error}); never a full copy")
-        });
+    let failed = |error: &dyn std::fmt::Display| {
+        format!("the copy-on-write clone failed ({error}); never a full copy")
+    };
+    if !cfg!(target_os = "macos") {
+        let probe = Utf8PathBuf::from(format!("{destination}.probe"));
+        let probed = crate::installs::cp_reflink(&source.join(TAG), &probe, false);
+        let _ = std::fs::remove_file(&probe);
+        probed.map_err(|error| {
+            format!("this filesystem cannot clone copy-on-write ({error}); never a full copy")
+        })?;
     }
-    let probe = Utf8PathBuf::from(format!("{destination}.probe"));
-    let probed = crate::installs::cp_reflink(&source.join(TAG), &probe, false);
-    let _ = std::fs::remove_file(&probe);
-    probed.map_err(|error| {
-        format!("this filesystem cannot clone copy-on-write ({error}); never a full copy")
-    })?;
-    crate::installs::cp_reflink(source, destination, true)
-        .map_err(|error| format!("the copy-on-write clone failed ({error}); never a full copy"))
+    if let Some(plan) = cargo::plan(source) {
+        cargo::clone_pruned(source, destination, &plan).map_err(|error| failed(&error))?;
+        return Ok(plan.left_out);
+    }
+    if cfg!(target_os = "macos") {
+        crate::source::clone_dir(source, destination).map_err(|error| failed(&error))?;
+    } else {
+        crate::installs::cp_reflink(source, destination, true).map_err(|error| failed(&error))?;
+    }
+    Ok(0)
 }
 
 /// The project's cache store: the last copy of each cache no workspace
@@ -536,7 +550,14 @@ pub enum CacheWhat {
     Stored,
     /// Put into a new workspace from `from`: cloned from another
     /// workspace's, or moved out of the cache store.
-    Seeded { from: Utf8PathBuf, how: Seeding },
+    Seeded {
+        from: Utf8PathBuf,
+        how: Seeding,
+        /// Cargo build units left out of a clone: its last [`RECENT`] of
+        /// builds did not use them.
+        #[serde(skip_serializing_if = "is_zero")]
+        left_out: usize,
+    },
     /// Missing, and not put there from `from`, for `why`.
     #[serde(rename = "not seeded")]
     NotSeeded { from: Utf8PathBuf, why: String },
@@ -570,10 +591,22 @@ impl std::fmt::Display for CacheChange {
             CacheWhat::Seeded {
                 from,
                 how: Seeding::Cloned,
+                left_out: 0,
             } => write!(f, "build cache `{path}` cloned from {from}"),
             CacheWhat::Seeded {
                 from,
+                how: Seeding::Cloned,
+                left_out,
+            } => write!(
+                f,
+                "build cache `{path}` cloned from {from}, without the {left_out} Cargo build \
+                 units its last {} days of builds did not use",
+                RECENT.as_secs() / 86_400
+            ),
+            CacheWhat::Seeded {
+                from,
                 how: Seeding::Moved,
+                ..
             } => write!(f, "build cache `{path}` moved back from {from}"),
             CacheWhat::NotSeeded { from, why } => {
                 write!(f, "build cache `{path}` not put here from {from}: {why}")
@@ -669,6 +702,7 @@ pub fn seed(
                         what: CacheWhat::Seeded {
                             from: store.dir.join(path),
                             how: Seeding::Moved,
+                            left_out: 0,
                         },
                     });
                     continue;
@@ -703,7 +737,7 @@ pub fn seed(
             workspace.file_name().unwrap_or("workspace")
         ));
         let clone = staging.join("clone");
-        let seeded = (|| -> Result<(), String> {
+        let seeded = (|| -> Result<usize, String> {
             if std::fs::symlink_metadata(&staging).is_ok() {
                 if !staging.join(SEEDING_MARKER).is_file() {
                     return Err(format!(
@@ -716,22 +750,24 @@ pub fn seed(
             std::fs::create_dir(&staging)
                 .and_then(|()| std::fs::write(staging.join(SEEDING_MARKER), path.as_str()))
                 .map_err(|error| format!("{staging} could not be made ({error})"))?;
-            clone_cache(from, &clone)?;
+            let left_out = clone_cache(from, &clone)?;
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| format!("{parent} could not be made ({error})"))?;
             }
             std::fs::rename(&clone, &target).map_err(|error| {
                 format!("the clone could not be moved into place at {target} ({error})")
-            })
+            })?;
+            Ok(left_out)
         })();
         if staging.join(SEEDING_MARKER).is_file() {
             let _ = crate::evict::delete_tree(&staging);
         }
         let what = match seeded {
-            Ok(()) => CacheWhat::Seeded {
+            Ok(left_out) => CacheWhat::Seeded {
                 from: from.clone(),
                 how: Seeding::Cloned,
+                left_out,
             },
             Err(why) => CacheWhat::NotSeeded {
                 from: from.clone(),
@@ -744,6 +780,10 @@ pub fn seed(
         });
     }
     changes
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 #[cfg(test)]

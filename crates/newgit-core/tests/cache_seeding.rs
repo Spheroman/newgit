@@ -75,6 +75,7 @@ fn seeds_the_freshest_and_leaves_what_is_there() {
             == CacheWhat::Seeded {
                 from: new.join("target"),
                 how: Seeding::Cloned,
+                left_out: 0,
             }));
     // A cache one level inside an ignored directory, too.
     assert_eq!(
@@ -103,6 +104,7 @@ fn the_store_copy_is_moved_in_not_cloned() {
         CacheWhat::Seeded {
             from: store.dir.join("target"),
             how: Seeding::Moved,
+            left_out: 0,
         }
     );
     assert_eq!(
