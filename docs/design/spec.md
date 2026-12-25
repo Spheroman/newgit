@@ -1553,7 +1553,22 @@ under the instance's lock and before any `prepare` or autostart, so
 nothing sees half a cache: the store's copy is moved in, so the store
 holds only copies no workspace has; otherwise the freshest copy in the
 other workspaces is cloned copy-on-write (`clonefile(2)`, `cp
---reflink=always`). Nothing is copied where the filesystem cannot clone. On 14 Rust instances of this repository
+--reflink=always`). Nothing is copied where the filesystem cannot clone.
+A Cargo target (its tag says "created by cargo") is cloned without the
+build units its last week of builds did not use, so it does not grow with
+every branch, feature set, and toolchain that built in it. A unit is
+Cargo's, by its 16-hex hash (`.fingerprint/<name>-<hash>/`,
+`build/<name>-<hash>/`, `deps/*-<hash>*`), and is kept or left out
+whole: a filter by file age keeps a build script's fingerprint and drops
+an `out/` file it did not write again, and the next compile of that crate
+fails. In use is every unit written in the week up to the target's newest
+write, and every unit their fingerprints name as dependencies, however
+old: the graph, not access times, which APFS records only for the first
+read after a write. `incremental/` directories go by age; a target with a
+fingerprint newgit cannot read is cloned whole. On a 510,000-file target
+(16 stale generations of this repository's 30,000 files), the first spawn
+leaves out 21,968 units and the ones after it clone 30,000 files in 0.8
+seconds, against 4.4 to 5.8 seconds every time before. On 14 Rust instances of this repository
 `target/` held 121.5 GiB; an 18 GB one clones in one second for about
 40 MB.
 
